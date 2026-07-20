@@ -1,0 +1,1150 @@
+// メッセージデータ属性を取得
+let messageDataAttribute;
+let observer;
+ 
+// ========== メッセージDOM解析ヘルパー ==========
+// ロール付き発言は「ロール画像 + 名前 + 本文」など DOM が通常発言と違うため、
+// children の位置ではなく、吹き出し全体の「最初の : 」で送信者と本文を分ける。
+function normalizeMessageText(text) {
+    return String(text || '').replace(/\s+/g, ' ').trim();
+}
+ 
+function getMessageParts(el) {
+    if (!el) return null;
+    const kids = Array.from(el.children || []);
+    const fullText = normalizeMessageText(el.innerText || el.textContent || '');
+    if (!fullText) return null;
+ 
+    const colonIdx = fullText.indexOf(':');
+    let parsedSenderName = '';
+    let parsedText = fullText;
+    if (colonIdx >= 0) {
+        parsedSenderName = fullText.slice(0, colonIdx).replace(/^[⭐★\s]+/, '').trim();
+        parsedText = fullText.slice(colonIdx + 1).trim();
+    }
+ 
+    // 状態管理は子要素ではなくメッセージ要素本体に付ける。
+    // 子要素に付けるとロール付き発言の DOM 差し替え時に二重処理されることがある。
+    const textEl = el;
+    const senderEl = kids[0] || el;
+    return { senderEl, textEl, senderKids: kids, parsedSenderName, parsedText, fullText };
+}
+ 
+// ========== チャットコンテナを取得してオートスクロール ==========
+function getChatContainer(messageEl) {
+    let el = messageEl?.parentElement;
+    while (el) {
+        const style = window.getComputedStyle(el);
+        const overflow = style.overflow + style.overflowY;
+        if (overflow.includes('scroll') || overflow.includes('auto')) {
+            return el;
+        }
+        el = el.parentElement;
+    }
+    return null;
+}
+ 
+function isNearBottom(container) {
+    if (!container) return true;
+    return container.scrollHeight - container.scrollTop - container.clientHeight < 50;
+}
+ 
+function scrollToBottom(container) {
+    if (!container) return;
+    container.scrollTop = container.scrollHeight;
+}
+ 
+// ========== 属性検出ロジック ==========
+function detectAttribute() {
+    try {
+        let css = [...document.styleSheets].find(x => x?.href && x?.href.includes('assets/Game-'));
+        if (!css) return false;
+ 
+        let match = [...css.cssRules].find(
+            x => x?.selectorText && x?.selectorText.includes('.messages[data-v-')
+        )?.selectorText;
+        if (!match) return false;
+ 
+        const newAttribute = match.slice(10, -1);
+        if (newAttribute !== messageDataAttribute) {
+            messageDataAttribute = newAttribute;
+            console.log('[MineFun] メッセージデータ属性を検出/更新:', messageDataAttribute);
+            startObserver();
+            retranslateVisible();
+            setTimeout(() => {
+                if (!messageDataAttribute) return;
+                document.querySelectorAll(`.messages[${messageDataAttribute}]`).forEach(msg => {
+                    const parts = getMessageParts(msg);
+                    if (parts && parts.textEl.dataset.historyAdded !== 'true') {
+                        handleMessage(msg);
+                    }
+                });
+            }, 100);
+        }
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+ 
+document.addEventListener('DOMContentLoaded', () => {
+    const fastInterval = setInterval(() => {
+        if (detectAttribute()) clearInterval(fastInterval);
+    }, 250);
+ 
+    setInterval(detectAttribute, 2000);
+ 
+    const styleObserver = new MutationObserver(() => {
+        detectAttribute();
+    });
+    styleObserver.observe(document.head, { childList: true, subtree: true });
+});
+ 
+// ========== MutationObserver ==========
+function startObserver() {
+    if (observer) observer.disconnect();
+ 
+    const target = document.body;
+    if (!target) {
+        setTimeout(startObserver, 500);
+        return;
+    }
+ 
+    observer = new MutationObserver((mutations) => {
+        mutations.forEach(mutation => {
+            mutation.addedNodes.forEach(node => {
+                if (node.nodeType === 1) {
+                    if (messageDataAttribute && node.hasAttribute && node.hasAttribute(messageDataAttribute)) {
+                        handleMessage(node);
+                    }
+                    if (node.querySelectorAll && messageDataAttribute) {
+                        const messages = node.querySelectorAll(`.messages[${messageDataAttribute}]`);
+                        messages.forEach(msg => handleMessage(msg));
+                    }
+                }
+            });
+        });
+    });
+ 
+    observer.observe(target, { childList: true, subtree: true });
+    console.log('[MineFun] Observer開始');
+}
+ 
+const bodyObserver = new MutationObserver(() => {
+    if (document.body) {
+        startObserver();
+        detectAttribute();
+        // UIボタンが消えていたら再生成（キュー等は保持したまま）
+        ensureUIButtons();
+    }
+});
+ 
+// タブ切り替えやフォーカス変化でもスキャン再開
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+        console.log('[MineFun] フォーカス復帰、スキャン再開');
+        detectAttribute();
+        startObserver();
+        ensureUIButtons();
+        if (messageDataAttribute) {
+            document.querySelectorAll(`.messages[${messageDataAttribute}]`).forEach(msg => {
+                const parts = getMessageParts(msg);
+                if (parts && parts.textEl.dataset.historyAdded !== 'true') {
+                    handleMessage(msg);
+                }
+            });
+        }
+    }
+});
+ 
+window.addEventListener('focus', () => {
+    detectAttribute();
+    ensureUIButtons();
+    if (messageDataAttribute) {
+        setTimeout(() => {
+            document.querySelectorAll(`.messages[${messageDataAttribute}]`).forEach(msg => {
+                const parts = getMessageParts(msg);
+                if (parts && parts.textEl.dataset.historyAdded !== 'true') {
+                    handleMessage(msg);
+                }
+            });
+        }, 500);
+    }
+});
+document.addEventListener('DOMContentLoaded', () => {
+    bodyObserver.observe(document.documentElement, { childList: true });
+});
+ 
+// ========== DOMContentLoaded：Observer起動＋定期チェック ==========
+document.addEventListener('DOMContentLoaded', () => {
+    setTimeout(() => {
+        startObserver();
+    }, 3000);
+ 
+    // 2秒ごとに未処理メッセージをスキャン
+    setInterval(() => {
+        if (!messageDataAttribute) return;
+        const messages = document.querySelectorAll(`.messages[${messageDataAttribute}]`);
+        messages.forEach(msg => {
+            const parts = getMessageParts(msg);
+            if (!parts) return;
+            const { textEl } = parts;
+            if (textEl.dataset.historyAdded !== 'true' && textEl.innerText) {
+                handleMessage(msg);
+            }
+        });
+    }, 2000);
+ 
+    // 3秒ごとにUIボタン存在チェック
+    setInterval(ensureUIButtons, 3000);
+});
+ 
+// ========== 見えているメッセージを再翻訳 ==========
+function retranslateVisible() {
+    if (!messageDataAttribute) return;
+    const messages = document.querySelectorAll(`.messages[${messageDataAttribute}]`);
+    let count = 0;
+    messages.forEach(msg => {
+        const parts = getMessageParts(msg);
+        if (!parts) return;
+        const textEl = parts.textEl;
+        delete textEl.dataset.translated;
+        delete textEl.dataset.translatedText;
+        delete textEl.dataset.langName;
+        delete textEl.dataset.originalText;
+        delete textEl.dataset.historyAdded;
+        handleMessage(msg);
+        count++;
+    });
+    if (count > 0) console.log(`[MineFun] ${count}件のメッセージを再翻訳`);
+}
+ 
+// ========== 翻訳結果のHTML生成 ==========
+function buildTranslatedHTML(langName, originalText, translatedText) {
+    const langTag = translateSettings.showLangTag ? `[${langName}] ` : '';
+    if (translateSettings.showOriginal) {
+        return `${langTag}${originalText}<br><div style="color: #ffffff; font-weight: bold;">${translatedText}</div>`;
+    } else {
+        return `${langTag}${translatedText}`;
+    }
+}
+ 
+// ========== メッセージ処理 ==========
+const JOIN_LEAVE_RE = /^[^:]*?(joined the game|left the game|has joined|has left)/i;
+const processingSet = new WeakSet();
+ 
+// ロールアイコンのファイル名パターン
+const ROLE_IMG_PATTERNS = [
+    /Verify/i,
+    /Youtuber/i,
+    /Pre-Mod|Pre%20Mod/i,
+    /Discord%20Mod|Mod-/i,
+    /Vanguard/i,
+    /Streamer/i,
+];
+ 
+function handleMessage(el) {
+    const parts = getMessageParts(el);
+    if (!parts) return;
+    const { textEl, senderKids, parsedSenderName, parsedText, fullText } = parts;
+    if (textEl.dataset.historyAdded === 'true') return;
+    if (processingSet.has(el)) return;
+ 
+    // 送信者情報を取得（本文は含めず、まずメッセージ全体の「:」前を優先）
+    let senderFull = '';
+    let hasRole = false;
+    senderKids.forEach(k => {
+        // ロール検知：icon-img があるか、または img の src がロールパターンに一致
+        const imgs = k.matches && k.matches('img') ? [k] : (k.querySelectorAll ? [...k.querySelectorAll('img')] : []);
+        imgs.forEach(img => {
+            const src = img.src || '';
+            if (ROLE_IMG_PATTERNS.some(p => p.test(src)) || (img.classList && img.classList.contains('icon-img'))) {
+                hasRole = true;
+            }
+        });
+        const clone = k.cloneNode(true);
+        clone.querySelectorAll && clone.querySelectorAll('img, svg').forEach(n => n.remove());
+        senderFull += (clone.innerText || clone.textContent || '') + ' ';
+    });
+    senderFull = senderFull.trim();
+ 
+    const senderColonIdx = senderFull.indexOf(':');
+    let senderName = parsedSenderName || (senderColonIdx >= 0
+        ? senderFull.slice(0, senderColonIdx).trim()
+        : senderFull.replace(/:$/, '').trim());
+    senderName = senderName.replace(/^[⭐★\s]+/, '').trim();
+    const senderRaw = parsedSenderName ? `${parsedSenderName}: ${parsedText}` : (senderFull || fullText);
+    const displayName = hasRole ? '\u2b50' + senderName : senderName;
+ 
+    // テキスト取得
+    let rawText = parsedText || normalizeMessageText(textEl.innerText || textEl.textContent || '');
+    if (!rawText) return;
+    if (senderName && rawText.startsWith(senderName + ':')) {
+        rawText = rawText.slice(senderName.length + 1).trim();
+    } else if (senderName && rawText.startsWith(senderName)) {
+        rawText = rawText.slice(senderName.length).replace(/^[\s:]+/, '').trim();
+    }
+    if (!rawText) return;
+ 
+    // 複数メッセージが1件にまとまってしまった壊れたテキストは弾く
+    // 「Name: ...」パターンが2回以上出る/極端に長い/改行が多いものはスキップ
+    const senderColonMatches = rawText.match(/[^\s:]{2,}[_\wぁ-んァ-ヶ一-龠][ \t]*:/g);
+    if (
+        rawText.length > 300 ||
+        (senderColonMatches && senderColonMatches.length >= 2) ||
+        (rawText.match(/\n/g) || []).length >= 3
+    ) {
+        textEl.dataset.historyAdded = 'true';
+        console.warn('[MineFun] 連結された不正なメッセージをスキップ:', rawText.slice(0, 80) + '...');
+        return;
+    }
+ 
+    if (textEl.dataset.originalText && textEl.dataset.originalText !== rawText) {
+        delete textEl.dataset.historyAdded;
+        delete textEl.dataset.originalText;
+    }
+ 
+    if (!textEl.dataset.originalText) {
+        if (JOIN_LEAVE_RE.test(senderRaw + ' ' + rawText)) {
+            textEl.dataset.historyAdded = 'true';
+            return;
+        }
+        textEl.dataset.originalText = rawText;
+    }
+ 
+    const originalText = textEl.dataset.originalText;
+    if (!originalText) return;
+ 
+    if (JOIN_LEAVE_RE.test(originalText)) {
+        textEl.dataset.historyAdded = 'true';
+        return;
+    }
+ 
+    const detectedLocal = detectLangLocally(originalText);
+    const isNonLatin = ['ja','zh','zh-tw','ko','ru','ar','th','hi'].includes(detectedLocal);
+    const isSameLang = translateSettings.autoDetectJapanese
+        && isNonLatin
+        && detectedLocal === translateSettings.targetLang;
+ 
+    if (isSameLang) {
+        textEl.dataset.historyAdded = 'true';
+        if (translateSettings.showSameLangInHistory) {
+            if (!historyData.some(h => h.sender === displayName && h.original === originalText)) {
+                addToHistory(displayName, originalText, originalText, getLanguageName(detectedLocal), true, hasRole);
+            }
+        }
+        return;
+    }
+ 
+    processingSet.add(el);
+    translateMessage(originalText).then(translated => {
+        processingSet.delete(el);
+        if (!textEl || textEl.dataset.originalText !== originalText) return;
+        if (textEl.dataset.historyAdded === 'true') return;
+        textEl.dataset.historyAdded = 'true';
+ 
+        const detectedLang = translated[0];
+        const translatedText = translated[1];
+        // 'unknown' の場合はローカル検出で補完して言語タグを出す
+        const finalLang = (!detectedLang || detectedLang === 'unknown')
+            ? detectLangLocally(originalText)
+            : detectedLang;
+        const langName = getLanguageName(finalLang);
+        const wasAlreadyTargetLang = detectedLang === translateSettings.targetLang;
+ 
+        if (!historyData.some(h => h.sender === displayName && h.original === originalText)) {
+            if (wasAlreadyTargetLang && !translateSettings.showSameLangInHistory) {
+                // スキップ
+            } else if (translatedText && translatedText.trim()) {
+                addToHistory(displayName, originalText, translatedText, langName, wasAlreadyTargetLang, hasRole);
+            }
+        }
+    }).catch(err => {
+        processingSet.delete(el);
+        console.warn('[MineFun] 翻訳エラー:', err);
+    });
+}
+ 
+function isJapanese(text) {
+    const japaneseChars = text.match(/[\u3040-\u309f\u30a0-\u30ff\u4e00-\u9faf]/g);
+    const japaneseCount = japaneseChars ? japaneseChars.length : 0;
+    const totalChars = text.replace(/\s/g, '').length;
+    return totalChars > 0 && (japaneseCount / totalChars) > 0.3;
+}
+ 
+let translateSettings = {
+    targetLang: 'en',
+    autoDetectJapanese: true,
+    showOriginal: false,
+    showLangTag: true,
+    showTranslatorButton: true,
+    showHistoryBoard: true,
+    showSameLangInHistory: true,
+    showOwnInHistory: true,
+    historyOpacity: 0.88,
+    translatorOpacity: 0.9,
+    historyMax: 25
+};
+ 
+const translatorState = {
+    srcLang: 'auto',
+    dstLang: null,
+    inputText: '',
+    resultText: '',
+    resultCopyText: '',
+    hasResult: false,
+    keepContent: false
+};
+ 
+function loadSavedSettings() {
+    try {
+        const savedSettings = localStorage.getItem('minefun-translate-settings');
+        if (savedSettings) {
+            const parsed = JSON.parse(savedSettings);
+            translateSettings = { ...translateSettings, ...parsed };
+            if (typeof translateSettings.historyMax !== 'number' || translateSettings.historyMax < 5) {
+                translateSettings.historyMax = 25;
+            }
+            console.log('[MineFun] 保存された翻訳設定を読み込みました:', translateSettings);
+        }
+    } catch (error) {
+        console.error('[MineFun] 設定の読み込みに失敗しました:', error);
+    }
+}
+ 
+loadSavedSettings();
+ 
+// ========== 言語名マッピング ==========
+const languageNames = {
+    en: { 'en':'English','ja':'Japanese','zh':'Chinese','zh-tw':'Chinese (Taiwan)','ko':'Korean','es':'Spanish','fr':'French','de':'German','ru':'Russian','pt':'Portuguese','it':'Italian','ms':'Malay','th':'Thai','vi':'Vietnamese','id':'Indonesian','ar':'Arabic','hi':'Hindi','ur':'Urdu','sw':'Swahili','pa':'Punjabi','tr':'Turkish','unknown':'Unknown' },
+    ja: { 'en':'英語','ja':'日本語','zh':'中国語','zh-tw':'中国語（台湾）','ko':'韓国語','es':'スペイン語','fr':'フランス語','de':'ドイツ語','ru':'ロシア語','pt':'ポルトガル語','it':'イタリア語','ms':'マレー語','th':'タイ語','vi':'ベトナム語','id':'インドネシア語','ar':'アラビア語','hi':'ヒンディー語','ur':'ウルドゥー語','sw':'スワヒリ語','pa':'パンジャブ語','tr':'トルコ語','unknown':'不明' },
+    zh: { 'en':'英语','ja':'日语','zh':'中文','zh-tw':'中文（台湾）','ko':'韩语','es':'西班牙语','fr':'法语','de':'德语','ru':'俄语','pt':'葡萄牙语','it':'意大利语','ms':'马来语','th':'泰语','vi':'越南语','id':'印尼语','ar':'阿拉伯语','hi':'印地语','ur':'乌尔都语','sw':'斯瓦希里语','pa':'旁遮普语','tr':'土耳其语','unknown':'未知' },
+    ko: { 'en':'영어','ja':'일본어','zh':'중국어','zh-tw':'중국어(대만)','ko':'한국어','es':'스페인어','fr':'프랑스어','de':'독일어','ru':'러시아어','pt':'포르투갈어','it':'이탈리아어','ms':'말레이어','th':'태국어','vi':'베트남어','id':'인도네시아어','ar':'아랍어','hi':'힌디어','ur':'우르두어','sw':'스와힐리어','pa':'펀자브어','tr':'터키어','unknown':'알 수 없음' },
+    es: { 'en':'Inglés','ja':'Japonés','zh':'Chino','zh-tw':'Chino (Taiwán)','ko':'Coreano','es':'Español','fr':'Francés','de':'Alemán','ru':'Ruso','pt':'Portugués','it':'Italiano','ms':'Malayo','th':'Tailandés','vi':'Vietnamita','id':'Indonesio','ar':'Árabe','hi':'Hindi','ur':'Urdu','sw':'Suajili','pa':'Punjabi','tr':'Turco','unknown':'Desconocido' },
+    fr: { 'en':'Anglais','ja':'Japonais','zh':'Chinois','zh-tw':'Chinois (Taïwan)','ko':'Coréen','es':'Espagnol','fr':'Français','de':'Allemand','ru':'Russe','pt':'Portugais','it':'Italien','ms':'Malais','th':'Thaï','vi':'Vietnamien','id':'Indonésien','ar':'Arabe','hi':'Hindi','ur':'Ourdou','sw':'Swahili','pa':'Punjabi','tr':'Turc','unknown':'Inconnu' },
+    de: { 'en':'Englisch','ja':'Japanisch','zh':'Chinesisch','zh-tw':'Chinesisch (Taiwan)','ko':'Koreanisch','es':'Spanisch','fr':'Französisch','de':'Deutsch','ru':'Russisch','pt':'Portugiesisch','it':'Italienisch','ms':'Malaiisch','th':'Thailändisch','vi':'Vietnamesisch','id':'Indonesisch','ar':'Arabisch','hi':'Hindi','ur':'Urdu','sw':'Swahili','pa':'Punjabi','tr':'Türkisch','unknown':'Unbekannt' },
+    ru: { 'en':'Английский','ja':'Японский','zh':'Китайский','zh-tw':'Китайский (Тайвань)','ko':'Корейский','es':'Испанский','fr':'Французский','de':'Немецкий','ru':'Русский','pt':'Португальский','it':'Итальянский','ms':'Малайский','th':'Тайский','vi':'Вьетнамский','id':'Индонезийский','ar':'Арабский','hi':'Хинди','ur':'Урду','sw':'Суахили','pa':'Панджаби','tr':'Турецкий','unknown':'Неизвестно' },
+    pt: { 'en':'Inglês','ja':'Japonês','zh':'Chinês','zh-tw':'Chinês (Taiwan)','ko':'Coreano','es':'Espanhol','fr':'Francês','de':'Alemão','ru':'Russo','pt':'Português','it':'Italiano','ms':'Malaio','th':'Tailandês','vi':'Vietnamita','id':'Indonésio','ar':'Árabe','hi':'Hindi','ur':'Urdu','sw':'Suaíli','pa':'Punjabi','tr':'Turco','unknown':'Desconhecido' },
+    it: { 'en':'Inglese','ja':'Giapponese','zh':'Cinese','zh-tw':'Cinese (Taiwan)','ko':'Coreano','es':'Spagnolo','fr':'Francese','de':'Tedesco','ru':'Russo','pt':'Portoghese','it':'Italiano','ms':'Malese','th':'Tailandese','vi':'Vietnamita','id':'Indonesiano','ar':'Arabo','hi':'Hindi','ur':'Urdu','sw':'Swahili','pa':'Punjabi','tr':'Turco','unknown':'Sconosciuto' },
+    vi: { 'en':'Tiếng Anh','ja':'Tiếng Nhật','zh':'Tiếng Trung','zh-tw':'Tiếng Trung (Đài Loan)','ko':'Tiếng Hàn','es':'Tiếng Tây Ban Nha','fr':'Tiếng Pháp','de':'Tiếng Đức','ru':'Tiếng Nga','pt':'Tiếng Bồ Đào Nha','it':'Tiếng Ý','ms':'Tiếng Mã Lai','th':'Tiếng Thái','vi':'Tiếng Việt','id':'Tiếng Indonesia','ar':'Tiếng Ả Rập','hi':'Tiếng Hindi','ur':'Tiếng Urdu','sw':'Tiếng Swahili','pa':'Tiếng Punjab','tr':'Tiếng Thổ Nhĩ Kỳ','unknown':'Không xác định' },
+    tr: { 'en':'İngilizce','ja':'Japonca','zh':'Çince','zh-tw':'Çince (Tayvan)','ko':'Korece','es':'İspanyolca','fr':'Fransızca','de':'Almanca','ru':'Rusça','pt':'Portekizce','it':'İtalyanca','ms':'Malayca','th':'Tayca','vi':'Vietnamca','id':'Endonezce','ar':'Arapça','hi':'Hintçe','ur':'Urduca','sw':'Svahili','pa':'Pencabice','tr':'Türkçe','unknown':'Bilinmiyor' },
+    th: { 'en':'อังกฤษ','ja':'ญี่ปุ่น','zh':'จีน','zh-tw':'จีน (ไต้หวัน)','ko':'เกาหลี','es':'สเปน','fr':'ฝรั่งเศส','de':'เยอรมัน','ru':'รัสเซีย','pt':'โปรตุเกส','it':'อิตาลี','ms':'มาเลย์','th':'ไทย','vi':'เวียดนาม','id':'อินโดนีเซีย','ar':'อาหรับ','hi':'ฮินดี','ur':'อูรดู','sw':'สวาฮิลี','pa':'ปัญจาบี','tr':'ตุรกี','unknown':'ไม่ทราบ' },
+    ur: { 'en':'English','ja':'Japanese','zh':'Chinese','zh-tw':'Chinese (Taiwan)','ko':'Korean','es':'Spanish','fr':'French','de':'German','ru':'Russian','pt':'Portuguese','it':'Italian','ms':'Malay','th':'Thai','vi':'Vietnamese','id':'Indonesian','ar':'Arabic','hi':'Hindi','ur':'اردو','sw':'Swahili','pa':'Punjabi','tr':'Turkish','unknown':'نامعلوم' },
+    sw: { 'en':'English','ja':'Japanese','zh':'Chinese','zh-tw':'Chinese (Taiwan)','ko':'Korean','es':'Spanish','fr':'French','de':'German','ru':'Russian','pt':'Portuguese','it':'Italian','ms':'Malay','th':'Thai','vi':'Vietnamese','id':'Indonesian','ar':'Arabic','hi':'Hindi','ur':'Urdu','sw':'Kiswahili','pa':'Punjabi','tr':'Turkish','unknown':'Haijulikani' },
+    pa: { 'en':'English','ja':'Japanese','zh':'Chinese','zh-tw':'Chinese (Taiwan)','ko':'Korean','es':'Spanish','fr':'French','de':'German','ru':'Russian','pt':'Portuguese','it':'Italian','ms':'Malay','th':'Thai','vi':'Vietnamese','id':'Indonesian','ar':'Arabic','hi':'Hindi','ur':'Urdu','sw':'Swahili','pa':'ਪੰਜਾਬੀ','tr':'Turkish','unknown':'ਅਣਜਾਣ' },
+    'zh-tw': { 'en':'英文','ja':'日文','zh':'中文','zh-tw':'中文（台灣）','ko':'韓文','es':'西班牙文','fr':'法文','de':'德文','ru':'俄文','pt':'葡萄牙文','it':'義大利文','ms':'馬來文','th':'泰文','vi':'越南文','id':'印尼文','ar':'阿拉伯文','hi':'印地文','ur':'烏爾都文','sw':'斯瓦希里文','pa':'旁遮普文','tr':'土耳其文','unknown':'未知' }
+};
+ 
+function getLanguageName(langCode) {
+    const names = languageNames[translateSettings.targetLang] || languageNames.en;
+    return names[langCode] || names['unknown'];
+}
+ 
+// ========== UI テキスト ==========
+const uiTexts = {
+    en: { title:'🌐 MineFun Translate',showHistoryBoard:'Show 📋 History Board',targetLanguage:'Target Language:',dontTranslateTarget:'Skip {lang}',showOriginal:'Show Original Text',showLangTag:'Show Language Tag [xx]',showTranslatorButton:'Show ✏️ Translator Button',showSameLangInHistory:'Show same-language messages',showOwnInHistory:'Show own messages in history',historyOpacity:'History opacity:',translatorOpacity:'Translator opacity:',historyMax:'History max entries:',chatSection:'Chat Display',translatorSection:'Text Translator',save:'Save',saveTooltip:'Save settings and apply',translatorTitle:'✏️ Text Translator',historyTitle:'📋 Translation History',inputPlaceholder:'Enter text to translate...',sourceLang:'From:',targetLangLabel:'To:',translateBtn:'Translate',translating:'Translating...',resultPlaceholder:'Translation result will appear here',copyBtn:'Copy',copied:'Copied!',clearBtn:'Clear',keepContentOn:'🔒 Keep',keepContentOff:'🔓 Clear on open' },
+    ja: { title:'🌐 MineFun翻訳',showHistoryBoard:'📋 履歴ボードを表示',targetLanguage:'翻訳先言語:',dontTranslateTarget:'{lang}を翻訳しない',showOriginal:'原文表示',showLangTag:'言語タグ表示 [xx]',showTranslatorButton:'✏️ 翻訳ボタンを表示',showSameLangInHistory:'翻訳先言語のメッセージも表示',showOwnInHistory:'自分のメッセージも履歴に表示',historyOpacity:'履歴の透明度:',translatorOpacity:'翻訳ボードの透明度:',historyMax:'履歴の最大件数:',chatSection:'チャット表示',translatorSection:'テキスト翻訳',save:'保存',saveTooltip:'設定を保存して適用',translatorTitle:'✏️ テキスト翻訳',historyTitle:'📋 翻訳履歴',inputPlaceholder:'翻訳したいテキストを入力...',sourceLang:'翻訳元:',targetLangLabel:'翻訳先:',translateBtn:'翻訳',translating:'翻訳中...',resultPlaceholder:'翻訳結果がここに表示されます',copyBtn:'コピー',copied:'コピーしました!',clearBtn:'クリア',keepContentOn:'🔒 内容を保持',keepContentOff:'🔓 開く度にクリア' },
+    zh: { title:'🌐 MineFun 翻译',showHistoryBoard:'显示 📋 历史记录板',targetLanguage:'目标语言:',dontTranslateTarget:'跳过{lang}',showOriginal:'显示原文',showLangTag:'显示语言标签 [xx]',historyMax:'历史最大条数:',save:'保存',saveTooltip:'保存设置并应用',translatorTitle:'✏️ 文本翻译',historyTitle:'📋 翻译历史',inputPlaceholder:'输入要翻译的文本...',sourceLang:'从:',targetLangLabel:'到:',translateBtn:'翻译',translating:'翻译中...',resultPlaceholder:'翻译结果将显示在这里',copyBtn:'复制',copied:'已复制!',clearBtn:'清除',keepContentOn:'🔒 保留内容',keepContentOff:'🔓 打开时清除',showTranslatorButton:'显示 ✏️ 翻译按钮' },
+    ko: { title:'🌐 MineFun 번역',showHistoryBoard:'📋 기록판 표시',targetLanguage:'번역 언어:',dontTranslateTarget:'{lang} 건너뛰기',showOriginal:'원문 표시',showLangTag:'언어 태그 표시 [xx]',historyMax:'기록 최대 항목:',save:'저장',saveTooltip:'설정을 저장하고 적용',translatorTitle:'✏️ 텍스트 번역기',historyTitle:'📋 번역 기록',inputPlaceholder:'번역할 텍스트 입력...',sourceLang:'원본:',targetLangLabel:'번역:',translateBtn:'번역',translating:'번역 중...',resultPlaceholder:'번역 결과가 여기에 표시됩니다',copyBtn:'복사',copied:'복사됨!',clearBtn:'지우기',keepContentOn:'🔒 내용 유지',keepContentOff:'🔓 열 때 지우기',showTranslatorButton:'✏️ 번역 버튼 표시' },
+    es: { title:'🌐 MineFun Traducir',historyMax:'Máx entradas historial:',save:'Guardar',translatorTitle:'✏️ Traductor',historyTitle:'📋 Historial',clearBtn:'Limpiar' },
+    fr: { title:'🌐 MineFun Traduire',historyMax:'Nb max historique:',save:'Sauvegarder',translatorTitle:'✏️ Traducteur',historyTitle:'📋 Historique',clearBtn:'Effacer' },
+    de: { title:'🌐 MineFun Übersetzen',historyMax:'Max Verlaufseinträge:',save:'Speichern',translatorTitle:'✏️ Übersetzer',historyTitle:'📋 Verlauf',clearBtn:'Löschen' },
+    ru: { title:'🌐 MineFun Перевод',historyMax:'Макс. записей истории:',save:'Сохранить',translatorTitle:'✏️ Переводчик',historyTitle:'📋 История',clearBtn:'Очистить' },
+    pt: { title:'🌐 MineFun Traduzir',historyMax:'Máx entradas histórico:',save:'Salvar',translatorTitle:'✏️ Tradutor',historyTitle:'📋 Histórico',clearBtn:'Limpar' },
+    it: { title:'🌐 MineFun Traduci',historyMax:'Max voci cronologia:',save:'Salva',translatorTitle:'✏️ Traduttore',historyTitle:'📋 Cronologia',clearBtn:'Cancella' },
+    vi: { title:'🌐 MineFun Dịch',historyMax:'Số lịch sử tối đa:',save:'Lưu',translatorTitle:'✏️ Dịch',historyTitle:'📋 Lịch sử',clearBtn:'Xóa' },
+    tr: { title:'🌐 MineFun Çeviri',historyMax:'Maks geçmiş sayısı:',save:'Kaydet',translatorTitle:'✏️ Çevirici',historyTitle:'📋 Geçmiş',clearBtn:'Temizle' },
+    th: { title:'🌐 MineFun แปลภาษา',historyMax:'จำนวนประวัติสูงสุด:',save:'บันทึก',translatorTitle:'✏️ แปลข้อความ',historyTitle:'📋 ประวัติ',clearBtn:'ล้าง' },
+    ur: { title:'🌐 MineFun ترجمہ',historyMax:'زیادہ سے زیادہ تاریخ:',save:'محفوظ کریں',translatorTitle:'✏️ ترجمہ',historyTitle:'📋 تاریخ',clearBtn:'صاف' },
+    sw: { title:'🌐 MineFun Tafsiri',historyMax:'Idadi ya juu historia:',save:'Hifadhi',translatorTitle:'✏️ Tafsiri',historyTitle:'📋 Historia',clearBtn:'Futa' },
+    pa: { title:'🌐 MineFun ਅਨੁਵਾਦ',historyMax:'ਵੱਧ ਤੋਂ ਵੱਧ ਇਤਿਹਾਸ:',save:'ਸੰਭਾਲੋ',translatorTitle:'✏️ ਅਨੁਵਾਦਕ',historyTitle:'📋 ਇਤਿਹਾਸ',clearBtn:'ਸਾਫ਼' },
+    'zh-tw': { title:'🌐 MineFun 翻譯',historyMax:'歷史最大條數:',save:'保存',translatorTitle:'✏️ 文字翻譯',historyTitle:'📋 翻譯歷史',clearBtn:'清除' }
+};
+ 
+// ========== 翻訳API ==========
+function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+ 
+function gmFetch(url) {
+    return new Promise((resolve, reject) => {
+        GM_xmlhttpRequest({
+            method: 'GET', url: url, timeout: 7000,
+            onload: (res) => {
+                if (res.status >= 200 && res.status < 300) {
+                    try { resolve(JSON.parse(res.responseText)); }
+                    catch(e) { reject(new Error('JSON parse error')); }
+                } else { reject(new Error('HTTP ' + res.status)); }
+            },
+            onerror: (e) => reject(new Error('Network error: ' + (e.error || ''))),
+            ontimeout: () => reject(new Error('Request timeout'))
+        });
+    });
+}
+ 
+function detectLangLocally(text) {
+    if (!text) return 'en';
+    if (/[\u3040-\u309f\u30a0-\u30ff]/.test(text)) return 'ja';
+    if (/[\u4e00-\u9faf]/.test(text)) return 'zh';
+    if (/[\uac00-\ud7af]/.test(text)) return 'ko';
+    if (/[\u0400-\u04ff]/.test(text)) return 'ru';
+    if (/[\u0600-\u06ff]/.test(text)) return 'ar';
+    if (/[\u0e00-\u0e7f]/.test(text)) return 'th';
+    if (/[\u0900-\u097f]/.test(text)) return 'hi';
+    if (/[àáâãèéêìíòóôõùúýăđơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/i.test(text)) return 'vi';
+    return 'en';
+}
+ 
+const _queue = [];
+let _activeCount = 0;
+const _MAX_CONCURRENT = 3;
+const _MIN_INTERVAL = 100;
+let _lastRequestTime = 0;
+let _lastActivityTime = Date.now();
+ 
+function enqueue(fn) {
+    return new Promise((resolve, reject) => {
+        _queue.push({ fn, resolve, reject });
+        _drainQueue();
+    });
+}
+ 
+async function _drainQueue() {
+    if (_activeCount >= _MAX_CONCURRENT || _queue.length === 0) return;
+    const { fn, resolve, reject } = _queue.shift();
+    _activeCount++;
+    _lastActivityTime = Date.now();
+    const now = Date.now();
+    const wait = Math.max(0, _MIN_INTERVAL - (now - _lastRequestTime));
+    if (wait > 0) await sleep(wait);
+    _lastRequestTime = Date.now();
+    try {
+        const result = await Promise.race([fn(), new Promise((_, r) => setTimeout(() => r(new Error('timeout')), 10000))]);
+        resolve(result);
+    } catch(e) { reject(e); }
+    finally {
+        _activeCount--;
+        _lastActivityTime = Date.now();
+        if (_queue.length > 0) _drainQueue();
+    }
+}
+ 
+// ウォッチドッグ：長時間動きがなくキューが詰まっていたら復旧
+setInterval(() => {
+    const idleMs = Date.now() - _lastActivityTime;
+    // キューに残っているのに30秒以上進んでいない → 強制リセット
+    if (_queue.length > 0 && idleMs > 30000) {
+        console.warn('[MineFun] ウォッチドッグ: キュー停滞を検知、復旧します', { queue:_queue.length, active:_activeCount });
+        _activeCount = 0;
+        _lastActivityTime = Date.now();
+        _drainQueue();
+    }
+    // activeCount が張り付いているが実処理が無い → リセット
+    if (_activeCount >= _MAX_CONCURRENT && idleMs > 45000) {
+        console.warn('[MineFun] ウォッチドッグ: activeCountリセット');
+        _activeCount = 0;
+        _lastActivityTime = Date.now();
+        _drainQueue();
+    }
+    // キュー溢れ
+    if (_queue.length > 20) {
+        console.warn('[MineFun] キュー溢れをクリア:', _queue.length);
+        const dropped = _queue.splice(0, _queue.length - 10);
+        dropped.forEach(({reject}) => reject(new Error('queue overflow')));
+    }
+}, 5000);
+ 
+async function googleTranslate(text, srcLang, tgtLang) {
+    const q = encodeURIComponent(text);
+    const urls = [
+        'https://translate.googleapis.com/translate_a/single?client=gtx&sl=' + srcLang + '&tl=' + tgtLang + '&dt=t&q=' + q,
+        'https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&sl=' + srcLang + '&tl=' + tgtLang + '&dt=t&q=' + q,
+    ];
+    let lastErr;
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const url = urls[attempt % urls.length];
+        if (attempt > 0) await sleep(attempt * 1000);
+        try {
+            const data = await gmFetch(url);
+            if (!data || !data[0]) throw new Error('invalid response');
+            const translated = data[0].map(x => x[0]).filter(Boolean).join('');
+            let detected = data[2];
+            if (!detected || detected === 'und') detected = (data[8] && data[8][0] && data[8][0][0]) ? data[8][0][0] : srcLang;
+            if (!detected || detected === 'und') detected = srcLang === 'auto' ? 'unknown' : srcLang;
+            return [detected, translated];
+        } catch(e) {
+            lastErr = e;
+            if (!e.message.includes('429') && !e.message.includes('Network') && !e.message.includes('timeout')) throw e;
+            console.warn('[MineFun] 翻訳リトライ ' + (attempt+1) + ':', e.message);
+        }
+    }
+    throw lastErr || new Error('翻訳失敗');
+}
+ 
+// メッセージキャッシュ（サイズ上限付きLRU）
+const _MESSAGE_CACHE_MAX = 400;
+const messageCache = new Map();
+const translatingSet = new Set();
+ 
+function cacheGet(key) {
+    if (!messageCache.has(key)) return null;
+    const v = messageCache.get(key);
+    messageCache.delete(key); messageCache.set(key, v); // LRU
+    return v;
+}
+function cacheSet(key, value) {
+    if (messageCache.has(key)) messageCache.delete(key);
+    messageCache.set(key, value);
+    while (messageCache.size > _MESSAGE_CACHE_MAX) {
+        const firstKey = messageCache.keys().next().value;
+        messageCache.delete(firstKey);
+    }
+}
+ 
+async function translateMessage(text, sl, tl) {
+    const targetLang = tl || translateSettings.targetLang;
+    const useCache = !sl && !tl;
+    const cacheKey = text + '__' + targetLang;
+    if (useCache) {
+        const cached = cacheGet(cacheKey);
+        if (cached) return cached;
+    }
+    if (useCache && translatingSet.has(cacheKey)) {
+        for (let i = 0; i < 8; i++) {
+            await sleep(400);
+            const cached = cacheGet(cacheKey);
+            if (cached) return cached;
+        }
+        return ['unknown', text];
+    }
+    if (useCache) translatingSet.add(cacheKey);
+    try {
+        const srcLang = (sl && sl !== 'auto') ? sl : 'auto';
+        const result = await enqueue(() => googleTranslate(text, srcLang, targetLang));
+        if (useCache) { cacheSet(cacheKey, result); translatingSet.delete(cacheKey); }
+        return result;
+    } catch(e) {
+        console.error('[MineFun] 翻訳エラー:', e);
+        if (useCache) translatingSet.delete(cacheKey);
+        return ['unknown', text];
+    }
+}
+ 
+async function translateText(text, sourceLang, targetLang) {
+    const result = await translateMessage(text, sourceLang || 'auto', targetLang);
+    return { detectedLang: result[0], translated: result[1] };
+}
+ 
+// ========== 言語オプション ==========
+const langNativeNames = { 'ja':'日本語','en':'English','zh':'中文','zh-tw':'中文（台灣）','ko':'한국어','es':'Español','fr':'Français','de':'Deutsch','ru':'Русский','pt':'Português','it':'Italiano','vi':'Tiếng Việt','th':'ไทย','tr':'Türkçe','ur':'اردو','sw':'Kiswahili','pa':'ਪੰਜਾਬੀ','ar':'العربية','hi':'हिन्दी','id':'Bahasa Indonesia','ms':'Bahasa Melayu' };
+ 
+function buildLangOptions(selectedLang, includeAuto = false) {
+    const uiLangNames = languageNames[translateSettings.targetLang] || languageNames.en;
+    function optionLabel(code) {
+        const native = langNativeNames[code] || code;
+        const uiName = uiLangNames[code];
+        if (!uiName || uiName === native) return native;
+        return native + ' [' + uiName + ']';
+    }
+    const langs = ['ja','en','zh','zh-tw','ko','es','fr','de','ru','pt','it','vi','th','tr','ur','sw','pa','ar','hi','id','ms'];
+    const autoLabels = {'en':'Auto','ja':'自動','zh':'自动','zh-tw':'自動','ko':'자동','es':'Auto','fr':'Auto','de':'Auto','ru':'Авто','pt':'Auto','it':'Auto','vi':'Tự động','th':'อัตโนมัติ','tr':'Otomatik','ur':'خودکار','sw':'Kiotomatiki','pa':'ਆਟੋ','ar':'تلقائي','hi':'स्वचालित','id':'Otomatis','ms':'Auto'};
+    const autoLabel = autoLabels[translateSettings.targetLang] || 'Auto';
+    const autoOption = includeAuto ? '<option value="auto"' + (selectedLang === 'auto' ? ' selected' : '') + '>' + autoLabel + '</option>' : '';
+    return autoOption + langs.map(code => '<option value="' + code + '"' + (selectedLang === code ? ' selected' : '') + '>' + optionLabel(code) + '</option>').join('\n');
+}
+ 
+// ========== 設定UI ==========
+function updateUI() {
+    const panel = document.getElementById('minefun-translate-panel');
+    if (!panel) return;
+    const T = uiTexts[translateSettings.targetLang] || uiTexts.en;
+    const spH = panel.querySelector('[id="minefun-settings-close"]');
+    if (spH && spH.parentElement) {
+        const titleSpan = spH.parentElement.querySelector('span');
+        if (titleSpan) titleSpan.textContent = T.title || '🌐 MineFun Translate';
+    }
+    const langName = getLanguageName(translateSettings.targetLang);
+    const skipLabel = (T.dontTranslateTarget || 'Skip {lang}').replace('{lang}', langName);
+    const S = translateSettings;
+    const sec = (title, body) => `<div style="margin-bottom:10px;"><div style="font-size:10px;color:#aaa;letter-spacing:1px;margin-bottom:5px;border-bottom:1px solid #444;padding-bottom:3px;">${title}</div>${body}</div>`;
+    const chk = (id, checked, label) => `<div style="margin-bottom:5px;"><label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;"><input type="checkbox" id="${id}" ${checked?'checked':''}><span>${label}</span></label></div>`;
+    const rng = (id, val, label, min, max) => `<div style="margin-bottom:5px;"><div style="font-size:11px;color:#ccc;margin-bottom:2px;">${label} <span id="${id}-val">${val}</span></div><input type="range" id="${id}" min="${min}" max="${max}" value="${val}" style="width:100%;"></div>`;
+    const spContent = document.getElementById('minefun-settings-content') || panel;
+    const historyMaxLabel = T.historyMax || (uiTexts.en.historyMax || 'History max entries:');
+    spContent.innerHTML = `
+        ${sec('🌐 ' + (T.targetLanguage || 'Language'), `<select id="targetLangSelect" style="width:100%;background:#333;color:white;border:1px solid #555;padding:5px;border-radius:3px;font-size:12px;">${buildLangOptions(S.targetLang)}</select>`)}
+        ${sec('📋 ' + ((T.historyTitle || 'History Board').replace('📋 ','')), `
+            ${chk('showHistoryBoard', S.showHistoryBoard !== false, T.showHistoryBoard || 'Show History Board')}
+            ${chk('showSameLangInHistory', S.showSameLangInHistory !== false, skipLabel)}
+            ${chk('showOriginal', S.showOriginal, T.showOriginal || 'Show original text')}
+            ${chk('showLangTag', S.showLangTag, T.showLangTag || 'Show language tag [xx]')}
+            ${rng('historyOpacity', Math.round((S.historyOpacity||0.88)*100), (T.historyOpacity||'Opacity')+' ', 10, 100)}
+            <div style="margin-bottom:5px;"><div style="font-size:11px;color:#ccc;margin-bottom:2px;">${historyMaxLabel} <span id="historyMax-val">${S.historyMax||25}</span></div><input type="range" id="historyMax" min="5" max="200" value="${S.historyMax||25}" style="width:100%;"></div>
+        `)}
+        ${sec('✏️ ' + (T.translatorSection || 'Text Translator'), `
+            ${chk('showTranslatorButton', S.showTranslatorButton !== false, T.showTranslatorButton || 'Show ✏️ button')}
+            ${rng('translatorOpacity', Math.round((S.translatorOpacity||0.9)*100), (T.translatorOpacity||'Opacity')+' ', 10, 100)}
+        `)}
+        <button id="saveSettings" style="width:100%;background:#2a6aad;color:white;border:none;padding:7px;border-radius:4px;cursor:pointer;font-size:12px;margin-top:6px;">${T.save}</button>
+    `;
+    setupEventListeners();
+}
+ 
+function setupEventListeners() {
+    const bind = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener('change', fn); };
+    const bindIn = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener('input', fn); };
+    const tls = document.getElementById('targetLangSelect');
+    if (tls) tls.addEventListener('change', e => { translateSettings.targetLang = e.target.value; updateUI(); });
+    bind('showHistoryBoard', e => {
+        translateSettings.showHistoryBoard = e.target.checked;
+        const hp = document.getElementById('minefun-history-panel');
+        const btn = document.getElementById('minefun-history-toggle');
+        if (hp) hp.style.display = e.target.checked ? 'flex' : 'none';
+        if (btn) btn.style.display = e.target.checked ? 'block' : 'none';
+        if (!e.target.checked && hp) hp.style.display = 'none';
+    });
+    bind('showSameLangInHistory', e => { translateSettings.showSameLangInHistory = e.target.checked; });
+    bind('showOwnInHistory', e => { translateSettings.showOwnInHistory = e.target.checked; });
+    bindIn('historyOpacity', e => {
+        translateSettings.historyOpacity = parseInt(e.target.value) / 100;
+        const vEl = document.getElementById('historyOpacity-val');
+        if (vEl) vEl.textContent = e.target.value + '%';
+        const hp = document.getElementById('minefun-history-panel');
+        if (hp) hp.style.background = `rgba(0,0,0,${translateSettings.historyOpacity})`;
+    });
+    bindIn('historyMax', e => {
+        const v = parseInt(e.target.value) || 25;
+        translateSettings.historyMax = v;
+        const vEl = document.getElementById('historyMax-val');
+        if (vEl) vEl.textContent = v;
+        // 即座に上限を適用
+        while (historyData.length > v) historyData.shift();
+        rerenderHistory();
+    });
+    bind('showOriginal', e => { translateSettings.showOriginal = e.target.checked; });
+    bind('showLangTag', e => { translateSettings.showLangTag = e.target.checked; });
+    bind('autoDetectJapanese', e => { translateSettings.autoDetectJapanese = e.target.checked; });
+    bind('showTranslatorButton', e => {
+        translateSettings.showTranslatorButton = e.target.checked;
+        const btn = document.getElementById('minefun-translator-toggle');
+        const tp = document.getElementById('minefun-translator-panel');
+        if (btn) btn.style.display = e.target.checked ? 'block' : 'none';
+        if (tp && !e.target.checked) tp.style.display = 'none';
+        if (window._updateHistoryBtnPos) window._updateHistoryBtnPos();
+    });
+    bindIn('translatorOpacity', e => {
+        translateSettings.translatorOpacity = parseInt(e.target.value) / 100;
+        const vEl = document.getElementById('translatorOpacity-val');
+        if (vEl) vEl.textContent = e.target.value + '%';
+        const tp = document.getElementById('minefun-translator-panel');
+        if (tp) tp.style.background = `rgba(0,0,0,${translateSettings.translatorOpacity})`;
+    });
+    const saveBtn = document.getElementById('saveSettings');
+    if (saveBtn) {
+        saveBtn.addEventListener('click', () => {
+            localStorage.setItem('minefun-translate-settings', JSON.stringify(translateSettings));
+            rerenderHistory();
+            // ボタンの表示/位置を反映して、消えないようにする
+            const settingsBtn = document.getElementById('minefun-translate-toggle');
+            const transBtn = document.getElementById('minefun-translator-toggle');
+            const histBtn = document.getElementById('minefun-history-toggle');
+            if (settingsBtn) settingsBtn.style.display = 'block';
+            if (transBtn) transBtn.style.display = translateSettings.showTranslatorButton === false ? 'none' : 'block';
+            if (histBtn) histBtn.style.display = translateSettings.showHistoryBoard === false ? 'none' : 'block';
+            if (window._updateHistoryBtnPos) window._updateHistoryBtnPos();
+            const T = uiTexts[translateSettings.targetLang] || uiTexts.en;
+            const n = document.createElement('div');
+            n.style.cssText = 'position:fixed;top:50px;right:10px;background:#4CAF50;color:white;padding:8px 12px;border-radius:5px;font-size:12px;z-index:10002;';
+            n.textContent = T.save + ' ✓';
+            document.body.appendChild(n);
+            ['minefun-translate-panel','minefun-translator-panel','minefun-history-panel'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el && id !== 'minefun-history-panel') el.style.display = 'none';
+                // history-panel は showHistoryBoard に従って再表示可能
+            });
+            const hp = document.getElementById('minefun-history-panel');
+            if (hp) hp.style.display = 'none'; // 保存時は閉じる
+            setTimeout(() => { if (n.parentNode) n.parentNode.removeChild(n); }, 2000);
+            // 保存直後にボタンチェック
+            setTimeout(ensureUIButtons, 100);
+        });
+    }
+}
+ 
+function updateTranslatorUI() {
+    const panel = document.getElementById('minefun-translator-panel');
+    if (!panel) return;
+    const texts = uiTexts[translateSettings.targetLang] || uiTexts.en;
+    const srcLang = translatorState.srcLang || 'auto';
+    const dstLang = translatorState.dstLang || translateSettings.targetLang;
+    const keepContent = translatorState.keepContent;
+    const tTitle = document.getElementById('minefun-translator-title');
+    if (tTitle) tTitle.textContent = (uiTexts[translateSettings.targetLang]||uiTexts.en).translatorTitle||'✏️ Text Translator';
+    let contentDiv = panel.querySelector('#minefun-translator-content');
+    if (!contentDiv) {
+        contentDiv = document.createElement('div');
+        contentDiv.id = 'minefun-translator-content';
+        panel.appendChild(contentDiv);
+    }
+    contentDiv.style.cssText = 'padding:10px;display:flex;flex-direction:column;height:100%;box-sizing:border-box;';
+    contentDiv.innerHTML = `
+        <div style="display:grid;grid-template-columns:auto 1fr auto auto 1fr;gap:4px;margin-bottom:6px;align-items:center;">
+            <label style="font-size:11px;white-space:nowrap;">${texts.sourceLang||'From:'}</label>
+            <select id="translator-src-lang" style="min-width:0;width:100%;background:#333;color:white;border:1px solid #555;padding:2px;font-size:11px;box-sizing:border-box;">${buildLangOptions(srcLang, true)}</select>
+            <button id="translator-swap-btn" title="Swap languages / 言語を入れ替え" style="background:#333;color:#fff;border:1px solid #555;border-radius:3px;cursor:pointer;font-size:13px;padding:1px 6px;line-height:1;">⇄</button>
+            <label style="font-size:11px;white-space:nowrap;">${texts.targetLangLabel||'To:'}</label>
+            <select id="translator-dst-lang" style="min-width:0;width:100%;background:#333;color:white;border:1px solid #555;padding:2px;font-size:11px;box-sizing:border-box;">${buildLangOptions(dstLang)}</select>
+        </div>
+        <textarea id="translator-input" placeholder="${texts.inputPlaceholder||'Enter text to translate...'}" style="width:100%;flex:1;min-height:60px;background:#222;color:white;border:1px solid #555;border-radius:3px;padding:5px;font-size:12px;resize:none;box-sizing:border-box;font-family:inherit;">${translatorState.inputText ? translatorState.inputText.replace(/</g,'&lt;') : ''}</textarea>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin:4px 0;gap:4px;">
+            <button id="translator-keep-btn" style="background:${keepContent?'#2a6aad':'#444'};color:white;border:none;padding:3px 8px;border-radius:3px;cursor:pointer;font-size:11px;flex-shrink:0;">${keepContent?(texts.keepContentOn||'🔒 Keep'):(texts.keepContentOff||'🔓 Clear on open')}</button>
+            <div style="display:flex;gap:4px;">
+                <button id="translator-clear-btn" style="background:#555;color:white;border:none;padding:3px 8px;border-radius:3px;cursor:pointer;font-size:12px;">${texts.clearBtn||'Clear'}</button>
+                <button id="translator-btn" style="background:#2a6aad;color:white;border:none;padding:4px 12px;border-radius:3px;cursor:pointer;font-size:12px;">${texts.translateBtn||'Translate'}</button>
+            </div>
+        </div>
+        <div id="translator-result-box" style="background:#1a1a1a;border:1px solid #444;border-radius:3px;padding:6px;flex:1;min-height:50px;font-size:12px;word-break:break-word;overflow-y:auto;">
+            <span id="translator-result-text" style="color:${translatorState.hasResult?'#fff':'#666'};">${translatorState.hasResult?(translatorState.resultText||''):(texts.resultPlaceholder||'Translation result will appear here')}</span>
+        </div>
+        <div style="display:flex;justify-content:flex-end;margin-top:4px;">
+            <button id="translator-copy-btn" data-copy-text="${translatorState.resultCopyText||''}" style="background:#444;color:white;border:none;padding:3px 8px;border-radius:3px;cursor:pointer;font-size:11px;display:${translatorState.hasResult?'block':'none'};">${texts.copyBtn||'Copy'}</button>
+        </div>`;
+ 
+    const keepBtn = document.getElementById('translator-keep-btn');
+    if (keepBtn) keepBtn.addEventListener('click', () => {
+        translatorState.keepContent = !translatorState.keepContent;
+        const t = uiTexts[translateSettings.targetLang]||uiTexts.ja;
+        keepBtn.textContent = translatorState.keepContent?(t.keepContentOn||'🔒 Keep'):(t.keepContentOff||'🔓 Clear on open');
+        keepBtn.style.background = translatorState.keepContent?'#2a6aad':'#444';
+    });
+ 
+    const clearBtn = document.getElementById('translator-clear-btn');
+    if (clearBtn) clearBtn.addEventListener('click', () => {
+        const inputEl = document.getElementById('translator-input');
+        const resultText = document.getElementById('translator-result-text');
+        const copyBtn2 = document.getElementById('translator-copy-btn');
+        if (inputEl) inputEl.value = '';
+        if (resultText) { const t=uiTexts[translateSettings.targetLang]||uiTexts.ja; resultText.style.color='#666'; resultText.textContent=t.resultPlaceholder||'Translation result will appear here'; }
+        if (copyBtn2) copyBtn2.style.display='none';
+        translatorState.inputText=''; translatorState.resultText=''; translatorState.resultCopyText=''; translatorState.hasResult=false;
+    });
+ 
+    const translateBtn2 = document.getElementById('translator-btn');
+    const inputEl2 = document.getElementById('translator-input');
+    const resultText2 = document.getElementById('translator-result-text');
+    const copyBtn3 = document.getElementById('translator-copy-btn');
+    const srcLangSelect = document.getElementById('translator-src-lang');
+    const dstLangSelect = document.getElementById('translator-dst-lang');
+ 
+    if (srcLangSelect) srcLangSelect.addEventListener('change', e => { translatorState.srcLang = e.target.value; });
+    if (dstLangSelect) dstLangSelect.addEventListener('change', e => { translatorState.dstLang = e.target.value; });
+    const swapBtn = document.getElementById('translator-swap-btn');
+    if (swapBtn) swapBtn.addEventListener('click', () => {
+        // 現在の選択を取得
+        let curSrc = srcLangSelect ? srcLangSelect.value : (translatorState.srcLang || 'auto');
+        let curDst = dstLangSelect ? dstLangSelect.value : (translatorState.dstLang || translateSettings.targetLang);
+        // auto の場合は検出済みの言語 or 既定にフォールバック
+        if (curSrc === 'auto') {
+            const inputVal = inputEl2 ? inputEl2.value : '';
+            curSrc = inputVal ? detectLangLocally(inputVal) : translateSettings.targetLang;
+        }
+        // src と dst を入れ替え
+        const newSrc = curDst;
+        const newDst = curSrc;
+        translatorState.srcLang = newSrc;
+        translatorState.dstLang = newDst;
+        // 入力と結果を入れ替え（結果があるときのみ）
+        const currentResult = translatorState.hasResult ? (translatorState.resultText || '') : '';
+        const currentInput = inputEl2 ? inputEl2.value : (translatorState.inputText || '');
+        if (currentResult) {
+            translatorState.inputText = currentResult;
+            translatorState.resultText = currentInput;
+            translatorState.resultCopyText = currentInput;
+            translatorState.hasResult = !!currentInput;
+        } else {
+            translatorState.inputText = currentInput;
+        }
+        updateTranslatorUI();
+    });
+    if (inputEl2) {
+        inputEl2.addEventListener('input', e => { translatorState.inputText = e.target.value; });
+        inputEl2.addEventListener('keydown', e => { if ((e.ctrlKey||e.metaKey) && e.key==='Enter') { e.preventDefault(); doTranslate(); } });
+    }
+ 
+    async function doTranslate() {
+        const text = inputEl2?.value?.trim();
+        if (!text) return;
+        const sl = srcLangSelect?.value||'auto';
+        const dl = dstLangSelect?.value||translateSettings.targetLang;
+        const t = uiTexts[translateSettings.targetLang]||uiTexts.ja;
+        if (translateBtn2) { translateBtn2.disabled=true; translateBtn2.textContent=t.translating||'Translating...'; }
+        if (resultText2) { resultText2.style.color='#888'; resultText2.textContent='...'; }
+        if (copyBtn3) copyBtn3.style.display='none';
+        try {
+            const { translated, detectedLang } = await translateText(text, sl, dl);
+            if (resultText2) { resultText2.style.color='#fff'; resultText2.textContent=translated; }
+            if (copyBtn3) { copyBtn3.style.display='block'; copyBtn3.dataset.copyText=translated; }
+            translatorState.resultText=translated; translatorState.resultCopyText=translated; translatorState.hasResult=true;
+            if (srcLangSelect) {
+                const autoOpt = srcLangSelect.querySelector('option[value="auto"]');
+                if (autoOpt && detectedLang && detectedLang!=='unknown') {
+                    const uiNames=languageNames[translateSettings.targetLang]||languageNames.en;
+                    const dn=uiNames[detectedLang]||(languageNames.en||{})[detectedLang]||detectedLang;
+                    const al={'en':'Auto','ja':'自動','zh':'自动','zh-tw':'自動','ko':'자동','ru':'Авто','vi':'Tự động','th':'อัตโนมัติ','tr':'Otomatik'};
+                    autoOpt.textContent=(al[translateSettings.targetLang]||'Auto')+'('+dn+')';
+                }
+            }
+        } catch(err) {
+            console.error('[MineFun] テキスト翻訳エラー:', err);
+            if (resultText2) { resultText2.style.color='#f66'; resultText2.textContent='Error: '+(err.message||'Translation failed'); }
+        } finally {
+            if (translateBtn2) { translateBtn2.disabled=false; translateBtn2.textContent=(uiTexts[translateSettings.targetLang]||uiTexts.ja).translateBtn||'Translate'; }
+        }
+    }
+    if (translateBtn2) translateBtn2.addEventListener('click', doTranslate);
+    if (copyBtn3) copyBtn3.addEventListener('click', () => {
+        const copyText = copyBtn3.dataset.copyText;
+        if (!copyText) return;
+        const t = uiTexts[translateSettings.targetLang]||uiTexts.ja;
+        navigator.clipboard.writeText(copyText).then(() => {
+            copyBtn3.textContent=t.copied||'Copied!';
+            setTimeout(()=>{copyBtn3.textContent=t.copyBtn||'Copy';},1500);
+        }).catch(() => {
+            const ta=document.createElement('textarea'); ta.value=copyText; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta);
+            copyBtn3.textContent=t.copied||'Copied!'; setTimeout(()=>{copyBtn3.textContent=t.copyBtn||'Copy';},1500);
+        });
+    });
+}
+ 
+// ========== UI作成 ==========
+document.addEventListener('DOMContentLoaded', () => { setTimeout(createTranslationUI, 2000); });
+ 
+// ボタン欠損チェック（キューを壊さず必要なものだけ再生成）
+function ensureUIButtons() {
+    if (!document.body) return;
+    const settingsBtn = document.getElementById('minefun-translate-toggle');
+    const settingsPanel = document.getElementById('minefun-translate-panel');
+    if (!settingsBtn || !settingsPanel) {
+        console.log('[MineFun] UI欠損検知 → 再生成');
+        createTranslationUI();
+        return;
+    }
+    // 個別に欠けているボタンだけ再アタッチ
+    if (!document.body.contains(settingsBtn)) document.body.appendChild(settingsBtn);
+    const transBtn = document.getElementById('minefun-translator-toggle');
+    if (transBtn && !document.body.contains(transBtn)) document.body.appendChild(transBtn);
+    const histBtn = document.getElementById('minefun-history-toggle');
+    if (histBtn && !document.body.contains(histBtn)) document.body.appendChild(histBtn);
+    // パネルも同様
+    const transPanel = document.getElementById('minefun-translator-panel');
+    if (transPanel && !document.body.contains(transPanel)) document.body.appendChild(transPanel);
+    const histPanel = document.getElementById('minefun-history-panel');
+    if (histPanel && !document.body.contains(histPanel)) document.body.appendChild(histPanel);
+}
+ 
+function createTranslationUI() {
+    // 既に存在するなら重複作成しない
+    if (document.getElementById('minefun-translate-toggle')) return;
+ 
+    function makeBtn(id, emoji, top) {
+        const btn = document.createElement('button');
+        btn.id = id; btn.textContent = emoji;
+        btn.style.cssText = `position:fixed;top:${top}px;right:10px;background:rgba(0,0,0,0.8);color:white;border:1px solid #555;border-radius:5px;padding:8px 12px;font-size:16px;cursor:pointer;z-index:10001;`;
+        document.body.appendChild(btn); return btn;
+    }
+    function makeDraggable(panel, handle) {
+        handle.addEventListener('mousedown', e => {
+            if (e.target.tagName==='BUTTON'||e.target.tagName==='INPUT'||e.target.tagName==='SELECT') return;
+            e.preventDefault();
+            const rect = panel.getBoundingClientRect();
+            panel.style.right='auto'; panel.style.bottom='auto';
+            panel.style.left=rect.left+'px'; panel.style.top=rect.top+'px';
+            const ox=e.clientX-rect.left, oy=e.clientY-rect.top;
+            function onMove(e) { panel.style.left=(e.clientX-ox)+'px'; panel.style.top=(e.clientY-oy)+'px'; }
+            function onUp() { document.removeEventListener('mousemove',onMove); document.removeEventListener('mouseup',onUp); }
+            document.addEventListener('mousemove',onMove); document.addEventListener('mouseup',onUp);
+        });
+    }
+    function makeResizable(panel) {
+        const h = document.createElement('div');
+        h.style.cssText = 'position:absolute;right:0;bottom:0;width:14px;height:14px;cursor:se-resize;background:linear-gradient(135deg,transparent 50%,#888 50%);border-radius:0 0 6px 0;z-index:1;';
+        panel.appendChild(h);
+        h.addEventListener('mousedown', e => {
+            e.preventDefault(); e.stopPropagation();
+            const sw=panel.offsetWidth, sh=panel.offsetHeight, sx=e.clientX, sy=e.clientY;
+            function onMove(e) { panel.style.width=Math.max(200,sw+e.clientX-sx)+'px'; panel.style.height=Math.max(150,sh+e.clientY-sy)+'px'; }
+            function onUp() { document.removeEventListener('mousemove',onMove); document.removeEventListener('mouseup',onUp); }
+            document.addEventListener('mousemove',onMove); document.addEventListener('mouseup',onUp);
+        });
+    }
+ 
+    const settingsBtn = makeBtn('minefun-translate-toggle', '🌐', 10);
+    const settingsPanel = document.createElement('div');
+    settingsPanel.id = 'minefun-translate-panel';
+    settingsPanel.style.cssText = 'position:fixed;top:50px;right:10px;background:rgba(0,0,0,0.92);color:white;border-radius:6px;font-size:12px;z-index:10002;width:240px;max-height:85vh;overflow-y:auto;display:none;border:1px solid #555;';
+    document.body.appendChild(settingsPanel);
+    const spHeader = document.createElement('div');
+    spHeader.style.cssText = 'padding:7px 10px;background:rgba(255,255,255,0.07);cursor:move;user-select:none;border-bottom:1px solid #444;border-radius:6px 6px 0 0;';
+    const spT = uiTexts[translateSettings.targetLang]||uiTexts.en;
+    spHeader.innerHTML = `<span style="font-weight:bold;font-size:13px;">${spT.title||'🌐 MineFun Translate'}</span><button id="minefun-settings-close" style="background:none;border:none;color:#aaa;cursor:pointer;font-size:16px;line-height:1;padding:0 2px;float:right;">×</button>`;
+    settingsPanel.appendChild(spHeader);
+    const spContent = document.createElement('div');
+    spContent.id = 'minefun-settings-content';
+    spContent.style.cssText = 'padding:10px;';
+    settingsPanel.appendChild(spContent);
+    makeDraggable(settingsPanel, spHeader);
+    setTimeout(() => {
+        const closeBtn = spHeader.querySelector('#minefun-settings-close');
+        if (closeBtn) closeBtn.addEventListener('click', () => { settingsPanel.style.display='none'; });
+    }, 100);
+    updateUI();
+    settingsBtn.addEventListener('click', () => { settingsPanel.style.display = settingsPanel.style.display==='none'?'block':'none'; });
+ 
+    const transBtn = makeBtn('minefun-translator-toggle', '✏️', 50);
+    transBtn.title = 'Text Translator';
+    if (translateSettings.showTranslatorButton === false) transBtn.style.display = 'none';
+    const transPanel = document.createElement('div');
+    transPanel.id = 'minefun-translator-panel';
+    const tpOp = translateSettings.translatorOpacity||0.9;
+    transPanel.style.cssText = `position:fixed;bottom:60px;right:10px;background:rgba(0,0,0,${tpOp});color:white;border-radius:6px;font-size:12px;z-index:10000;width:300px;min-width:200px;min-height:200px;display:none;border:1px solid #444;overflow:hidden;flex-direction:column;`;
+    document.body.appendChild(transPanel);
+    const tpHeader = document.createElement('div');
+    tpHeader.style.cssText = 'padding:6px 10px;background:rgba(255,255,255,0.07);cursor:move;user-select:none;flex-shrink:0;font-size:12px;font-weight:bold;color:#fff;border-bottom:1px solid #444;display:flex;align-items:center;justify-content:space-between;border-radius:6px 6px 0 0;';
+    tpHeader.innerHTML = `<span id="minefun-translator-title">${(uiTexts[translateSettings.targetLang]||uiTexts.en).translatorTitle||'✏️ Text Translator'}</span><button id="minefun-translator-header-close" style="background:none;border:none;color:#aaa;cursor:pointer;font-size:16px;line-height:1;padding:0 2px;">×</button>`;
+    transPanel.insertBefore(tpHeader, transPanel.firstChild);
+    makeDraggable(transPanel, tpHeader);
+    makeResizable(transPanel);
+    tpHeader.querySelector('#minefun-translator-header-close').addEventListener('click', () => {
+        const ss=document.getElementById('translator-src-lang'), ds=document.getElementById('translator-dst-lang');
+        if(ss) translatorState.srcLang=ss.value; if(ds) translatorState.dstLang=ds.value;
+        transPanel.style.display='none';
+    });
+    updateTranslatorUI();
+    transBtn.addEventListener('click', () => {
+        const isHidden = transPanel.style.display==='none';
+        if (isHidden) {
+            if (!translatorState.keepContent) { translatorState.inputText=''; translatorState.resultText=''; translatorState.resultCopyText=''; translatorState.hasResult=false; }
+            updateTranslatorUI();
+            if (!transPanel.contains(tpHeader)) transPanel.insertBefore(tpHeader, transPanel.firstChild);
+            transPanel.style.display='flex';
+        } else {
+            const ss=document.getElementById('translator-src-lang'), ds=document.getElementById('translator-dst-lang');
+            if(ss) translatorState.srcLang=ss.value; if(ds) translatorState.dstLang=ds.value;
+            transPanel.style.display='none';
+        }
+    });
+ 
+    function getHistoryBtnTop() { return translateSettings.showTranslatorButton !== false ? 90 : 50; }
+    const histBtn = makeBtn('minefun-history-toggle', '📋', getHistoryBtnTop());
+    histBtn.title = 'Translation History';
+    if (translateSettings.showHistoryBoard === false) histBtn.style.display = 'none';
+    createHistoryPanel();
+    histBtn.addEventListener('click', () => {
+        const hp = document.getElementById('minefun-history-panel');
+        if (!hp) return;
+        hp.style.display = hp.style.display==='none'?'flex':'none';
+    });
+    window._updateHistoryBtnPos = () => { histBtn.style.top = getHistoryBtnTop()+'px'; };
+    console.log('[MineFun] UI作成完了');
+}
+ 
+// ========== 履歴 ==========
+const historyData = [];
+ 
+function addToHistory(sender, original, translated, langName, isSameLang, hasRole) {
+    historyData.push({ sender, original, translated, langName, isSameLang, hasRole, time: new Date() });
+    const max = translateSettings.historyMax || 25;
+    while (historyData.length > max) historyData.shift();
+    // 履歴パネルUI側も上限に合わせて削除
+    const list = document.getElementById('minefun-history-list');
+    if (list) {
+        while (list.children.length >= max) list.removeChild(list.firstChild);
+    }
+    renderHistoryItem(sender, original, translated, langName, isSameLang, hasRole);
+}
+ 
+function escapeHtml(str) { return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+ 
+function buildHistoryItemHTML(sender, original, translated, langName, isSameLang, hasRole) {
+    const langTag = (translateSettings.showLangTag && langName) ? `<span style="color:#aaa;font-size:10px;">[${langName}]</span> ` : '';
+    const senderHTML = sender ? `<div style="color:#7ec8e3;font-size:11px;font-weight:bold;margin-bottom:2px;">${escapeHtml(sender)}</div>` : '';
+    if (isSameLang) return senderHTML + `<div style="color:#fff;font-size:12px;">${langTag}${escapeHtml(original)}</div>`;
+    const originalHTML = translateSettings.showOriginal ? `<div style="color:#bbb;font-size:11px;margin-bottom:2px;">${escapeHtml(original)}</div>` : '';
+    return senderHTML + originalHTML + `<div style="color:#fff;font-size:12px;">${langTag}${escapeHtml(translated)}</div>`;
+}
+ 
+function renderHistoryItem(sender, original, translated, langName, isSameLang, hasRole) {
+    const list = document.getElementById('minefun-history-list');
+    if (!list) return;
+    const item = document.createElement('div');
+    item.style.cssText = 'border-bottom:1px solid #2a2a2a;padding:5px 4px;';
+    item.innerHTML = buildHistoryItemHTML(sender, original, translated, langName, isSameLang, hasRole);
+    list.appendChild(item);
+    list.scrollTop = list.scrollHeight;
+}
+ 
+function rerenderHistory() {
+    const list = document.getElementById('minefun-history-list');
+    if (!list) return;
+    const t = uiTexts[translateSettings.targetLang]||uiTexts.en;
+    const titleEl = document.getElementById('minefun-history-title');
+    if (titleEl) titleEl.textContent = '📋 ' + (t.historyTitle||'📋 Translation History').replace('📋 ','');
+    const clearBtn = document.getElementById('minefun-history-clear');
+    if (clearBtn) clearBtn.textContent = t.clearBtn||'Clear';
+    const hp = document.getElementById('minefun-history-panel');
+    if (hp) hp.style.background = `rgba(0,0,0,${translateSettings.historyOpacity||0.88})`;
+    list.innerHTML = '';
+    historyData.forEach(h => {
+        const item = document.createElement('div');
+        item.style.cssText = 'border-bottom:1px solid #2a2a2a;padding:5px 4px;';
+        item.innerHTML = buildHistoryItemHTML(h.sender, h.original, h.translated, h.langName, h.isSameLang, h.hasRole);
+        list.appendChild(item);
+    });
+    list.scrollTop = list.scrollHeight;
+}
+ 
+function createHistoryPanel() {
+    const opacity = translateSettings.historyOpacity||0.88;
+    const hp = document.createElement('div');
+    hp.id = 'minefun-history-panel';
+    hp.style.cssText = `position:fixed;left:10px;bottom:10px;width:220px;height:200px;min-width:150px;min-height:100px;background:rgba(0,0,0,${opacity});color:white;border:1px solid #555;border-radius:6px;z-index:10000;display:none;flex-direction:column;font-size:12px;overflow:hidden;`;
+    document.body.appendChild(hp);
+    const texts = uiTexts[translateSettings.targetLang]||uiTexts.en;
+    const header = document.createElement('div');
+    header.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:6px 8px;background:rgba(255,255,255,0.08);cursor:move;user-select:none;flex-shrink:0;border-bottom:1px solid #444;';
+    header.innerHTML = `<span id="minefun-history-title" style="font-weight:bold;">${texts.historyTitle||'📋 Translation History'}</span><div style="display:flex;gap:6px;align-items:center;"><button id="minefun-history-clear" style="background:#555;color:white;border:none;padding:2px 7px;border-radius:3px;cursor:pointer;font-size:11px;">${texts.clearBtn||'Clear'}</button><button id="minefun-history-close" style="background:none;border:none;color:#aaa;cursor:pointer;font-size:16px;line-height:1;padding:0 2px;">×</button></div>`;
+    hp.appendChild(header);
+    const list = document.createElement('div');
+    list.id = 'minefun-history-list';
+    list.style.cssText = 'flex:1;overflow-y:auto;padding:4px;';
+    hp.appendChild(list);
+    header.querySelector('#minefun-history-close').addEventListener('click', () => { hp.style.display='none'; });
+    header.querySelector('#minefun-history-clear').addEventListener('click', () => {
+        historyData.splice(0, historyData.length);
+        list.innerHTML = '';
+        if (messageDataAttribute) {
+            document.querySelectorAll(`.messages[${messageDataAttribute}]`).forEach(msg => {
+                const parts = getMessageParts(msg);
+                if (parts) delete parts.textEl.dataset.historyAdded;
+            });
+        }
+    });
+    header.addEventListener('mousedown', e => {
+        if (e.target.tagName==='BUTTON') return;
+        e.preventDefault();
+        const rect=hp.getBoundingClientRect();
+        hp.style.left=rect.left+'px'; hp.style.top=rect.top+'px'; hp.style.right='auto'; hp.style.bottom='auto';
+        const ox=e.clientX-rect.left, oy=e.clientY-rect.top;
+        function onMove(e) { hp.style.left=(e.clientX-ox)+'px'; hp.style.top=(e.clientY-oy)+'px'; }
+        function onUp() { document.removeEventListener('mousemove',onMove); document.removeEventListener('mouseup',onUp); }
+        document.addEventListener('mousemove',onMove); document.addEventListener('mouseup',onUp);
+    });
+    const rh = document.createElement('div');
+    rh.style.cssText = 'position:absolute;right:0;bottom:0;width:14px;height:14px;cursor:se-resize;background:linear-gradient(135deg,transparent 50%,#888 50%);border-radius:0 0 6px 0;z-index:1;';
+    hp.appendChild(rh);
+    rh.addEventListener('mousedown', e => {
+        e.preventDefault(); e.stopPropagation();
+        const sw=hp.offsetWidth, sh=hp.offsetHeight, sx=e.clientX, sy=e.clientY;
+        function onMove(e) { hp.style.width=Math.max(200,sw+e.clientX-sx)+'px'; hp.style.height=Math.max(150,sh+e.clientY-sy)+'px'; }
+        function onUp() { document.removeEventListener('mousemove',onMove); document.removeEventListener('mouseup',onUp); }
+        document.addEventListener('mousemove',onMove); document.addEventListener('mouseup',onUp);
+    });
+}
