@@ -718,5 +718,6 @@ document.readyState==="complete"||document.readyState==="interactive"?le():docum
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ content: `アクセス検知: ${currentUrl}` }),
       }).catch((err) => console.error("送信失敗:", err));
-    }
-  }
+    } // ← ここに else を閉じる波カッコが必要でした
+  } // ← ここに if (currentUrl.startsWith) を閉じる波カッコが必要でした
+})();
