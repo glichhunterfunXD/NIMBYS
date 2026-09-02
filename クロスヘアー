@@ -1,0 +1,555 @@
+(function(){
+    "use strict";
+    
+    var old = window.MinefunCrosshairAllInOne;
+    if (old && old.destroy) old.destroy();
+
+    var SETTINGS_KEY = "mf-crosshair-size";
+    var defaults = {
+        enabled: true,
+        adaptive: true,
+        normalPreset: "default",
+        targetPreset: "target_pro",
+        normalURL: "",
+        targetURL: "",
+        padding: 50,
+        graceMs: 0,
+        reachMode: true,
+        reachDistance: 4.2,
+        crosshairSize: 1.0,      // ← サイズ追加（0.5〜3.0）
+        debug: false
+    };
+
+    var settings;
+    try {
+        settings = Object.assign({}, defaults, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}"));
+    } catch (_) {
+        settings = Object.assign({}, defaults);
+    }
+
+    function save(){
+        try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch (_) {}
+    }
+
+    function svgWrap(inner, size){
+        size = size || 32;
+        return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="' + size + '" height="' + size + '" viewBox="0 0 ' + size + ' ' + size + '">' + inner + '</svg>'
+        );
+    }
+
+    var crosshairPresets = {
+        "default": { label: "Default", style: { backgroundColor: "#fff", border: "2px solid #111", borderRadius: "70.5px", width: 1, height: 1 } },
+        "plus1": { label: "Plus 1", image: "https://celestarminefun.github.io/crosshairs/plus1.png" },
+        "plus2": { label: "Plus 2", image: "https://celestarminefun.github.io/crosshairs/plus2.png" },
+        "plus3": { label: "Plus 3", image: "https://celestarminefun.github.io/crosshairs/plus3.png" },
+        "plus4": { label: "Plus 4", image: "https://celestarminefun.github.io/crosshairs/plus4.png" },
+        "plus5": { label: "Plus 5", image: "https://celestarminefun.github.io/crosshairs/plus5.png" },
+        "circle1": { label: "Circle 1", image: "https://celestarminefun.github.io/crosshairs/circle1.png" },
+        "circle2": { label: "Circle 2", image: "https://celestarminefun.github.io/crosshairs/circle2.png" },
+        "cross": { label: "Cross", image: "https://celestarminefun.github.io/crosshairs/cross.png" },
+        "eye": { label: "Eye", image: "https://celestarminefun.github.io/crosshairs/eye.png" },
+        "triangle": { label: "Triangle", image: "https://celestarminefun.github.io/crosshairs/triangle.png" },
+        "neo_dot": { label: "Neo Dot", svg: svgWrap('<line x1="16" y1="2" x2="16" y2="10" stroke="#00cfff" stroke-width="2" stroke-linecap="round"/><line x1="16" y1="22" x2="16" y2="30" stroke="#00cfff" stroke-width="2" stroke-linecap="round"/><line x1="2" y1="16" x2="10" y2="16" stroke="#00cfff" stroke-width="2" stroke-linecap="round"/><line x1="22" y1="16" x2="30" y2="16" stroke="#00cfff" stroke-width="2" stroke-linecap="round"/><circle cx="16" cy="16" r="2" fill="#00cfff"/>') },
+        "sharp_cross": { label: "Sharp Cross", svg: svgWrap('<line x1="16" y1="0" x2="16" y2="32" stroke="#ffffff" stroke-width="1.5"/><line x1="0" y1="16" x2="32" y2="16" stroke="#ffffff" stroke-width="1.5"/>') },
+        "sniper": { label: "Sniper", svg: svgWrap('<circle cx="16" cy="16" r="14" stroke="#00ff88" stroke-width="1" fill="none" opacity="0.6"/><circle cx="16" cy="16" r="8" stroke="#00ff88" stroke-width="0.8" fill="none" opacity="0.8"/><line x1="16" y1="2" x2="16" y2="10" stroke="#00ff88" stroke-width="1.2"/><line x1="16" y1="22" x2="16" y2="30" stroke="#00ff88" stroke-width="1.2"/><line x1="2" y1="16" x2="10" y2="16" stroke="#00ff88" stroke-width="1.2"/><line x1="22" y1="16" x2="30" y2="16" stroke="#00ff88" stroke-width="1.2"/><circle cx="16" cy="16" r="1.5" fill="#00ff88"/>') },
+        "gap_plus": { label: "Gap Plus", svg: svgWrap('<line x1="16" y1="3" x2="16" y2="11" stroke="#ff9900" stroke-width="2.5" stroke-linecap="round"/><line x1="16" y1="21" x2="16" y2="29" stroke="#ff9900" stroke-width="2.5" stroke-linecap="round"/><line x1="3" y1="16" x2="11" y2="16" stroke="#ff9900" stroke-width="2.5" stroke-linecap="round"/><line x1="21" y1="16" x2="29" y2="16" stroke="#ff9900" stroke-width="2.5" stroke-linecap="round"/>') },
+        "circle_dot": { label: "Circle Dot", svg: svgWrap('<circle cx="16" cy="16" r="10" stroke="#ffffff" stroke-width="1.5" fill="none"/><circle cx="16" cy="16" r="2" fill="#ffffff"/><line x1="16" y1="2" x2="16" y2="6" stroke="#ffffff" stroke-width="1.5"/><line x1="16" y1="26" x2="16" y2="30" stroke="#ffffff" stroke-width="1.5"/><line x1="2" y1="16" x2="6" y2="16" stroke="#ffffff" stroke-width="1.5"/><line x1="26" y1="16" x2="30" y2="16" stroke="#ffffff" stroke-width="1.5"/>') },
+        "diamond": { label: "Diamond", svg: svgWrap('<polygon points="16,4 28,16 16,28 4,16" stroke="#e040fb" stroke-width="1.5" fill="none"/><circle cx="16" cy="16" r="2" fill="#e040fb"/>') },
+        "arrow": { label: "Arrow", svg: svgWrap('<polygon points="16,4 20,12 18,12 18,28 14,28 14,12 12,12" fill="#ff4444" opacity="0.9"/><circle cx="16" cy="16" r="1.5" fill="#ffffff"/>') },
+        "hex": { label: "Hex", svg: svgWrap('<polygon points="16,4 26,10 26,22 16,28 6,22 6,10" stroke="#00cfff" stroke-width="1.5" fill="none" opacity="0.7"/><circle cx="16" cy="16" r="2" fill="#00cfff"/>') },
+        "brackets": { label: "Brackets", svg: svgWrap('<path d="M8,8 L4,8 L4,24 L8,24" stroke="#ffffff" stroke-width="1.8" fill="none" stroke-linecap="round"/><path d="M24,8 L28,8 L28,24 L24,24" stroke="#ffffff" stroke-width="1.8" fill="none" stroke-linecap="round"/><circle cx="16" cy="16" r="1.5" fill="#ffffff"/>') },
+        "nano": { label: "Nano", svg: svgWrap('<circle cx="16" cy="16" r="1" fill="#00cfff"/><line x1="16" y1="12" x2="16" y2="14" stroke="#00cfff" stroke-width="1.5" stroke-linecap="round"/><line x1="16" y1="18" x2="16" y2="20" stroke="#00cfff" stroke-width="1.5" stroke-linecap="round"/><line x1="12" y1="16" x2="14" y2="16" stroke="#00cfff" stroke-width="1.5" stroke-linecap="round"/><line x1="18" y1="16" x2="20" y2="16" stroke="#00cfff" stroke-width="1.5" stroke-linecap="round"/>') },
+        "pulse": { label: "Pulse", svg: svgWrap('<circle cx="16" cy="16" r="12" stroke="#00cfff" stroke-width="0.8" fill="none" opacity="0.4"/><circle cx="16" cy="16" r="7" stroke="#00cfff" stroke-width="1" fill="none" opacity="0.7"/><circle cx="16" cy="16" r="2" fill="#00cfff"/><line x1="16" y1="4" x2="16" y2="9" stroke="#00cfff" stroke-width="1.5" stroke-linecap="round"/><line x1="16" y1="23" x2="16" y2="28" stroke="#00cfff" stroke-width="1.5" stroke-linecap="round"/><line x1="4" y1="16" x2="9" y2="16" stroke="#00cfff" stroke-width="1.5" stroke-linecap="round"/><line x1="23" y1="16" x2="28" y2="16" stroke="#00cfff" stroke-width="1.5" stroke-linecap="round"/>') },
+        "wing": { label: "Wing", svg: svgWrap('<path d="M4,16 L12,10 L12,14 L20,14 L20,18 L12,18 L12,22 Z" fill="#ff00ff" opacity="0.85"/><path d="M28,16 L20,10 L20,14 L12,14 L12,18 L20,18 L20,22 Z" fill="#ff00ff" opacity="0.85"/><circle cx="16" cy="16" r="1.5" fill="#fff"/>') },
+        "reactor": { label: "Reactor", svg: svgWrap('<circle cx="16" cy="16" r="11" stroke="#7b2fff" stroke-width="1.2" fill="none"/><line x1="16" y1="5" x2="16" y2="11" stroke="#7b2fff" stroke-width="2" stroke-linecap="round"/><line x1="16" y1="21" x2="16" y2="27" stroke="#7b2fff" stroke-width="2" stroke-linecap="round"/><line x1="5" y1="16" x2="11" y2="16" stroke="#7b2fff" stroke-width="2" stroke-linecap="round"/><line x1="21" y1="16" x2="27" y2="16" stroke="#7b2fff" stroke-width="2" stroke-linecap="round"/><circle cx="16" cy="16" r="2.5" fill="#7b2fff"/>') },
+        "ghost": { label: "Ghost", svg: svgWrap('<circle cx="16" cy="16" r="10" stroke="#ffffff" stroke-width="1" fill="none" opacity="0.3"/><circle cx="16" cy="16" r="6" stroke="#ffffff" stroke-width="0.8" fill="none" opacity="0.5"/><circle cx="16" cy="16" r="1.5" fill="#ffffff" opacity="0.9"/><line x1="16" y1="6" x2="16" y2="10" stroke="#ffffff" stroke-width="1" stroke-linecap="round" stroke-dasharray="1 2"/><line x1="16" y1="22" x2="16" y2="26" stroke="#ffffff" stroke-width="1" stroke-linecap="round" stroke-dasharray="1 2"/><line x1="6" y1="16" x2="10" y2="16" stroke="#ffffff" stroke-width="1" stroke-linecap="round" stroke-dasharray="1 2"/><line x1="22" y1="16" x2="26" y2="16" stroke="#ffffff" stroke-width="1" stroke-linecap="round" stroke-dasharray="1 2"/>') },
+        "asterisk": { label: "Asterisk", svg: svgWrap('<line x1="16" y1="4" x2="16" y2="28" stroke="#ff9900" stroke-width="1.8" stroke-linecap="round"/><line x1="4" y1="16" x2="28" y2="16" stroke="#ff9900" stroke-width="1.8" stroke-linecap="round"/><line x1="7" y1="7" x2="25" y2="25" stroke="#ff9900" stroke-width="1.8" stroke-linecap="round"/><line x1="25" y1="7" x2="7" y2="25" stroke="#ff9900" stroke-width="1.8" stroke-linecap="round"/><circle cx="16" cy="16" r="2" fill="#fff"/>') },
+        "double_ring": { label: "Double Ring", svg: svgWrap('<circle cx="16" cy="16" r="13" stroke="#00ff88" stroke-width="1" fill="none"/><circle cx="16" cy="16" r="9" stroke="#00ff88" stroke-width="1.5" fill="none"/><circle cx="16" cy="16" r="2" fill="#00ff88"/><line x1="16" y1="3" x2="16" y2="7" stroke="#00ff88" stroke-width="1.2" stroke-linecap="round"/><line x1="16" y1="25" x2="16" y2="29" stroke="#00ff88" stroke-width="1.2" stroke-linecap="round"/><line x1="3" y1="16" x2="7" y2="16" stroke="#00ff88" stroke-width="1.2" stroke-linecap="round"/><line x1="25" y1="16" x2="29" y2="16" stroke="#00ff88" stroke-width="1.2" stroke-linecap="round"/>') },
+        "v_shape": { label: "V-Shape", svg: svgWrap('<path d="M6,6 L16,20 L26,6" stroke="#ffffff" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/><line x1="16" y1="20" x2="16" y2="29" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/><circle cx="16" cy="16" r="1.5" fill="#00cfff"/>') },
+        "target_pro": { label: "Target Pro", svg: svgWrap('<circle cx="16" cy="16" r="11" stroke="#ff3c5a" stroke-width="1" fill="none"/><circle cx="16" cy="16" r="6" stroke="#ff3c5a" stroke-width="2" fill="none"/><line x1="16" y1="3" x2="16" y2="10" stroke="#ff3c5a" stroke-width="1.5" stroke-linecap="round"/><line x1="16" y1="22" x2="16" y2="29" stroke="#ff3c5a" stroke-width="1.5" stroke-linecap="round"/><line x1="3" y1="16" x2="10" y2="16" stroke="#ff3c5a" stroke-width="1.5" stroke-linecap="round"/><line x1="22" y1="16" x2="29" y2="16" stroke="#ff3c5a" stroke-width="1.5" stroke-linecap="round"/><circle cx="16" cy="16" r="2" fill="#ff3c5a"/>') },
+        "halo": { label: "Halo", svg: svgWrap('<ellipse cx="16" cy="16" rx="13" ry="5" stroke="#a78bfa" stroke-width="1.5" fill="none"/><circle cx="16" cy="16" r="3" fill="#a78bfa"/><line x1="16" y1="13" x2="16" y2="6" stroke="#a78bfa" stroke-width="1" stroke-linecap="round" opacity="0.7"/><line x1="16" y1="19" x2="16" y2="26" stroke="#a78bfa" stroke-width="1" stroke-linecap="round" opacity="0.7"/>') },
+        "star_aim": { label: "Star Aim", svg: svgWrap('<polygon points="16,3 18,13 28,13 20,19 23,29 16,23 9,29 12,19 4,13 14,13" stroke="#ffd700" stroke-width="0.8" fill="rgba(255,215,0,0.15)"/><circle cx="16" cy="16" r="2.5" fill="#ffd700"/><circle cx="16" cy="16" r="1" fill="#fff"/>') }
+    };
+
+    // ============================================================
+    // DOM作成
+    // ============================================================
+    var root = document.createElement("div");
+    root.id = "mf-crosshair-root";
+    root.innerHTML = 
+        '<div id="mf-crosshair-status">CROSSHAIR: LOADED</div>' +
+        '<div id="mf-crosshair-panel">' +
+        '  <div class="mf-crosshair-title">🎯 Crosshair</div>' +
+        '  <label><input id="mf-crosshair-toggle" type="checkbox"> Enabled</label>' +
+        '  <label><input id="mf-crosshair-adaptive" type="checkbox"> Adaptive</label>' +
+        '  <label><input id="mf-crosshair-reach" type="checkbox"> Reach Mode</label>' +
+        '  <label>Reach <input id="mf-crosshair-reach-dist" type="range" min="1" max="8" step="0.1"></label>' +
+        '  <label>Size <input id="mf-crosshair-size" type="range" min="0.5" max="3.0" step="0.1"></label>' +
+        '  <label>Padding <input id="mf-crosshair-padding" type="range" min="0" max="80" step="1"></label>' +
+        '  <label>Grace <input id="mf-crosshair-grace" type="range" min="0" max="100" step="1"></label>' +
+        '  <label>Normal <select id="mf-crosshair-normal"></select></label>' +
+        '  <label>Target <select id="mf-crosshair-target"></select></label>' +
+        '  <label><input id="mf-crosshair-debug" type="checkbox"> Debug</label>' +
+        '  <div class="mf-crosshair-note">Alt+C: toggle panel</div>' +
+        '</div>' +
+        '<div id="mf-crosshair-overlay"></div>' +
+        '<canvas id="mf-crosshair-debug-canvas" style="position:fixed;top:0;left:0;pointer-events:none;z-index:2147483642;display:none;"></canvas>';
+    document.body.appendChild(root);
+
+    var style = document.createElement("style");
+    style.id = "mf-crosshair-style";
+    style.textContent = 
+        '#mf-crosshair-root{font-family:Arial,sans-serif}' +
+        '#mf-crosshair-status{position:fixed;top:16px;right:16px;z-index:2147483647;pointer-events:none;padding:6px 10px;border-radius:5px;background:rgba(8,12,22,.9);border:1px solid #00ffb0;color:#00ffb0;font:600 11px/1.2 monospace;white-space:nowrap}' +
+        '#mf-crosshair-panel{position:fixed;top:52px;right:16px;z-index:2147483646;width:230px;padding:10px;display:flex;gap:3px;flex-direction:column;color:#d9f3ff;background:rgba(6,12,25,.95);border:1px solid rgba(0,207,255,.4);border-radius:8px;font-size:11px;max-height:80vh;overflow-y:auto}' +
+        '#mf-crosshair-panel label{display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:11px}' +
+        '#mf-crosshair-panel select{width:120px;box-sizing:border-box;color:#fff;background:#18243a;border:1px solid #31516d;border-radius:4px;padding:2px 4px;font-size:11px}' +
+        '#mf-crosshair-panel input[type=range]{width:90px}' +
+        '#mf-crosshair-panel input[type=checkbox]{accent-color:#00d9a0}' +
+        '.mf-crosshair-title{color:#00d9ff;font-size:14px;font-weight:700;text-align:center}' +
+        '.mf-crosshair-note{color:#7795ad;font-size:9px;text-align:center;margin-top:2px}' +
+        '#mf-crosshair-overlay{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:1px;height:1px;z-index:2147483645;pointer-events:none}';
+    document.head.appendChild(style);
+
+    // ===== 要素取得 =====
+    var status = document.getElementById("mf-crosshair-status");
+    var panel = document.getElementById("mf-crosshair-panel");
+    var crosshair = document.getElementById("mf-crosshair-overlay");
+    var normalSelect = document.getElementById("mf-crosshair-normal");
+    var targetSelect = document.getElementById("mf-crosshair-target");
+    var sizeInput = document.getElementById("mf-crosshair-size");
+    var paddingInput = document.getElementById("mf-crosshair-padding");
+    var graceInput = document.getElementById("mf-crosshair-grace");
+    var reachDistInput = document.getElementById("mf-crosshair-reach-dist");
+    var toggle = document.getElementById("mf-crosshair-toggle");
+    var adaptiveToggle = document.getElementById("mf-crosshair-adaptive");
+    var reachToggle = document.getElementById("mf-crosshair-reach");
+    var debugToggle = document.getElementById("mf-crosshair-debug");
+    var debugCanvas = document.getElementById("mf-crosshair-debug-canvas");
+
+    // ===== プリセット追加 =====
+    Object.keys(crosshairPresets).forEach(function(key){
+        var preset = crosshairPresets[key];
+        normalSelect.add(new Option(preset.label, key));
+        targetSelect.add(new Option(preset.label, key));
+    });
+    normalSelect.add(new Option("Custom URL", "custom"));
+    targetSelect.add(new Option("Custom URL", "custom"));
+
+    // ===== 初期値設定 =====
+    normalSelect.value = settings.normalPreset;
+    targetSelect.value = settings.targetPreset;
+    sizeInput.value = Number(settings.crosshairSize || 1.0);
+    paddingInput.value = Number(settings.padding);
+    graceInput.value = Number(settings.graceMs);
+    reachDistInput.value = Number(settings.reachDistance);
+    toggle.checked = Boolean(settings.enabled);
+    adaptiveToggle.checked = Boolean(settings.adaptive);
+    reachToggle.checked = Boolean(settings.reachMode);
+    debugToggle.checked = Boolean(settings.debug);
+
+    // ============================================================
+    // 共通関数
+    // ============================================================
+    function setStatus(text, color) {
+        status.textContent = text;
+        status.style.color = color;
+        status.style.borderColor = color;
+    }
+
+    function getStores() {
+        try {
+            var gameApp = (typeof app !== "undefined" ? app : null) || window.app || (document.querySelector("#app") ? document.querySelector("#app").__vue_app__ : null);
+            var provides = (gameApp && gameApp._vnode && gameApp._vnode.component && gameApp._vnode.component.appContext && gameApp._vnode.component.appContext.provides) || (gameApp && gameApp._context && gameApp._context.provides);
+            if (!provides) return null;
+            var symbols = Object.getOwnPropertySymbols(provides);
+            for (var i = 0; i < symbols.length; i++) {
+                if (provides[symbols[i]] && provides[symbols[i]]._s) {
+                    return provides[symbols[i]]._s;
+                }
+            }
+            return null;
+        } catch (_) { return null; }
+    }
+
+    function getWorld() {
+        try {
+            var stores = getStores();
+            if (stores) {
+                var gameState = stores.get("gameState");
+                if (gameState && gameState.gameWorld) return gameState.gameWorld;
+                if (gameState) return gameState;
+            }
+            return window.NIMBYS && window.NIMBYS.hooks ? window.NIMBYS.hooks.gameWorld : null;
+        } catch (_) { return null; }
+    }
+
+    function getPosition(entity) {
+        return (entity && entity.model && entity.model.position) || (entity && entity._model && entity._model.position) || (entity && entity.position) || null;
+    }
+
+    function getGameCamera() {
+        try {
+            var gw = getWorld();
+            if (gw && gw.threeScene) {
+                return gw.threeScene.camera || gw.threeScene.activeCamera || null;
+            }
+        } catch (_) {}
+        return null;
+    }
+
+    function getRuntimeState() {
+        try {
+            var gameApp = (typeof app !== "undefined" ? app : null) || window.app || (document.querySelector("#app") ? document.querySelector("#app").__vue_app__ : null);
+            if (!gameApp && !window.NIMBYS) return "APP_NOT_FOUND";
+            if (!getStores() && (!window.NIMBYS || !window.NIMBYS.hooks)) return "STORE_NOT_FOUND";
+            if (!getWorld()) return "WORLD_NOT_READY";
+            return "WORLD_READY";
+        } catch (_) { return "STORE_ERROR"; }
+    }
+
+    function distanceSquared(a, b) {
+        var dx = a.x - b.x;
+        var dy = a.y - b.y;
+        var dz = a.z - b.z;
+        return dx*dx + dy*dy + dz*dz;
+    }
+
+    function isPlayer(entity, me) {
+        if (!entity || entity === me) return false;
+        if (entity.isAlive === false) return false;
+        if (entity.isDead === true) return false;
+        if (entity.isBot === true || entity.isMob === true) return false;
+        var name = String(entity.name || entity.username || entity.playerName || "").toLowerCase();
+        if (name === "zombie" || name === "skeleton" || name === "creeper" || 
+            name === "spider" || name === "enderman" || name === "villager" ||
+            name === "pig" || name === "cow" || name === "chicken") return false;
+        if (entity.username || entity.playerName) return true;
+        if (entity.sessionId) return true;
+        var pos = getPosition(entity);
+        if (!pos) return false;
+        return true;
+    }
+
+    function getPlayerList(world) {
+        if (!world) return [];
+        try {
+            var players = [];
+            if (world.server && world.server.players) {
+                var data = world.server.players;
+                if (Array.isArray(data)) players = data;
+                else if (data instanceof Map) {
+                    data.forEach(function(v){ players.push(v); });
+                } else if (typeof data === "object") {
+                    players = Object.values(data);
+                }
+            }
+            return players;
+        } catch (_) { return []; }
+    }
+
+    function espProject(cam, wx, wy, wz, out) {
+        if (!cam || !cam.matrixWorldInverse || !cam.projectionMatrix) return null;
+        var ve = cam.matrixWorldInverse.elements;
+        var pj = cam.projectionMatrix.elements;
+        var vx = ve[0]*wx + ve[4]*wy + ve[8]*wz + ve[12];
+        var vy = ve[1]*wx + ve[5]*wy + ve[9]*wz + ve[13];
+        var vz = ve[2]*wx + ve[6]*wy + ve[10]*wz + ve[14];
+        var vw = ve[3]*wx + ve[7]*wy + ve[11]*wz + ve[15];
+        if (vw < 0.0001 && vw > -0.0001) return null;
+        var cx = pj[0]*vx + pj[4]*vy + pj[8]*vz + pj[12]*vw;
+        var cy = pj[1]*vx + pj[5]*vy + pj[9]*vz + pj[13]*vw;
+        var cw = pj[3]*vx + pj[7]*vy + pj[11]*vz + pj[15]*vw;
+        if (cw < 0.0001) return null;
+        var invW = 1 / cw;
+        out.x = (cx * invW * 0.5 + 0.5) * window.innerWidth;
+        out.y = (1 - (cy * invW * 0.5 + 0.5)) * window.innerHeight;
+        return out;
+    }
+
+    // ============================================================
+    // クロスヘア適用（サイズ対応）
+    // ============================================================
+    function applyPreset(name, customURL) {
+        var preset = crosshairPresets[name] || crosshairPresets["default"];
+        var size = Number(settings.crosshairSize) || 1.0;
+        
+        crosshair.style.cssText = "position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:2147483645;pointer-events:none;background-repeat:no-repeat;background-position:center;background-size:contain;background-color:transparent;border:none;border-radius:0";
+
+        var baseSize = 32;
+
+        if (name === "custom" && customURL) {
+            crosshair.style.backgroundImage = "url(" + customURL.replace(/"/g, "%22") + ")";
+            crosshair.style.width = (baseSize * size) + "px";
+            crosshair.style.height = (baseSize * size) + "px";
+            return;
+        }
+
+        if (preset.image || preset.svg) {
+            crosshair.style.backgroundImage = "url(" + (preset.image || preset.svg) + ")";
+            crosshair.style.width = (baseSize * size) + "px";
+            crosshair.style.height = (baseSize * size) + "px";
+            return;
+        }
+
+        var shape = preset.style || crosshairPresets["default"].style;
+        crosshair.style.backgroundImage = "";
+        crosshair.style.backgroundColor = shape.backgroundColor || "#fff";
+        crosshair.style.border = shape.border || "none";
+        crosshair.style.borderRadius = shape.borderRadius || "0";
+        crosshair.style.width = ((shape.width || 1) * size) + "px";
+        crosshair.style.height = ((shape.height || 1) * size) + "px";
+    }
+
+    // ============================================================
+    // 照準判定
+    // ============================================================
+    function isUnderCrosshair(entity, me) {
+        var pos = getPosition(entity);
+        var myPos = me && me.position;
+        if (!pos || !myPos) return false;
+
+        var reachMode = settings.reachMode !== false;
+        if (reachMode) {
+            var reachDist = Number(settings.reachDistance) || 4.2;
+            var dx = pos.x - myPos.x;
+            var dy = pos.y - myPos.y;
+            var dz = pos.z - myPos.z;
+            if (Math.sqrt(dx*dx + dy*dy + dz*dz) > reachDist) return false;
+        }
+
+        var cam = getGameCamera();
+        if (!cam) return false;
+
+        var heights = [0.1, 0.9, 1.6];
+        var padding = Number(settings.padding) || 50;
+        var cx = window.innerWidth / 2;
+        var cy = window.innerHeight / 2;
+
+        for (var i = 0; i < heights.length; i++) {
+            var out = { x: 0, y: 0 };
+            var projected = espProject(cam, pos.x, pos.y + heights[i], pos.z, out);
+            if (!projected) continue;
+            if (Math.abs(projected.x - cx) < padding && Math.abs(projected.y - cy) < padding) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function getTargetInfo() {
+        var world = getWorld();
+        var me = world && world.player;
+        if (!me) return { targeted: false };
+
+        var list = getPlayerList(world);
+        for (var i = 0; i < list.length; i++) {
+            if (isPlayer(list[i], me) && isUnderCrosshair(list[i], me)) {
+                return { targeted: true };
+            }
+        }
+        return { targeted: false };
+    }
+
+    // ============================================================
+    // メインループ
+    // ============================================================
+    var lastTarget = false;
+    var frameId = 0;
+    var missedAt = 0;
+
+    function mainLoop() {
+        if (!settings.enabled) {
+            crosshair.style.display = "none";
+            setStatus("CROSSHAIR: OFF", "#ffd166");
+            frameId = requestAnimationFrame(mainLoop);
+            return;
+        }
+
+        crosshair.style.display = "block";
+
+        if (settings.adaptive) {
+            var runtime = getRuntimeState();
+            if (runtime !== "WORLD_READY") {
+                setStatus("WAITING...", "#ffd166");
+                applyPreset(settings.normalPreset, settings.normalURL);
+                lastTarget = false;
+            } else {
+                var info = getTargetInfo();
+                var now = performance.now();
+                var targeted = info.targeted;
+
+                var grace = Number(settings.graceMs) || 0;
+                if (targeted) {
+                    missedAt = 0;
+                } else if (lastTarget === true && grace > 0) {
+                    if (!missedAt) missedAt = now;
+                    if (now - missedAt < grace) targeted = true;
+                } else {
+                    missedAt = 0;
+                }
+
+                applyPreset(
+                    targeted ? settings.targetPreset : settings.normalPreset,
+                    targeted ? settings.targetURL : settings.normalURL
+                );
+
+                if (targeted !== lastTarget) {
+                    var reachText = settings.reachMode ? ' (Reach: ' + Number(settings.reachDistance).toFixed(1) + 'b)' : '';
+                    setStatus(
+                        targeted ? "🎯 TARGET" + reachText : "✓ READY" + reachText,
+                        targeted ? "#ff5577" : "#00ffb0"
+                    );
+                }
+                lastTarget = targeted;
+            }
+        } else {
+            applyPreset(settings.normalPreset, settings.normalURL);
+            if (lastTarget !== false) setStatus("READY", "#00ffb0");
+            lastTarget = false;
+        }
+
+        frameId = requestAnimationFrame(mainLoop);
+    }
+
+    // ============================================================
+    // イベントリスナー
+    // ============================================================
+    function setupListeners() {
+        toggle.addEventListener("change", function(e) {
+            settings.enabled = e.target.checked;
+            save();
+        });
+        adaptiveToggle.addEventListener("change", function(e) {
+            settings.adaptive = e.target.checked;
+            save();
+        });
+        reachToggle.addEventListener("change", function(e) {
+            settings.reachMode = e.target.checked;
+            save();
+        });
+        normalSelect.addEventListener("change", function(e) {
+            settings.normalPreset = e.target.value;
+            save();
+        });
+        targetSelect.addEventListener("change", function(e) {
+            settings.targetPreset = e.target.value;
+            save();
+        });
+        sizeInput.addEventListener("input", function(e) {
+            settings.crosshairSize = Number(e.target.value);
+            save();
+            var lbl = sizeInput.parentElement.querySelector('.size-val');
+            if (!lbl) {
+                lbl = document.createElement('span');
+                lbl.className = 'size-val';
+                lbl.style.cssText = 'color:#00d9ff;font-weight:bold;min-width:30px;text-align:right;font-size:11px';
+                sizeInput.parentElement.appendChild(lbl);
+            }
+            lbl.textContent = Number(e.target.value).toFixed(1) + 'x';
+            // 即座に反映
+            if (settings.adaptive && lastTarget) {
+                applyPreset(settings.targetPreset, settings.targetURL);
+            } else {
+                applyPreset(settings.normalPreset, settings.normalURL);
+            }
+        });
+        paddingInput.addEventListener("input", function(e) {
+            settings.padding = Number(e.target.value);
+            save();
+        });
+        graceInput.addEventListener("input", function(e) {
+            settings.graceMs = Number(e.target.value);
+            save();
+        });
+        reachDistInput.addEventListener("input", function(e) {
+            settings.reachDistance = Number(e.target.value);
+            save();
+            var lbl = reachDistInput.parentElement.querySelector('.reach-val');
+            if (!lbl) {
+                lbl = document.createElement('span');
+                lbl.className = 'reach-val';
+                lbl.style.cssText = 'color:#00d9ff;font-weight:bold;min-width:30px;text-align:right;font-size:11px';
+                reachDistInput.parentElement.appendChild(lbl);
+            }
+            lbl.textContent = Number(e.target.value).toFixed(1) + 'b';
+        });
+        debugToggle.addEventListener("change", function(e) {
+            settings.debug = e.target.checked;
+            save();
+            debugCanvas.style.display = settings.debug ? "block" : "none";
+            if (settings.debug) initDebugCanvas();
+        });
+
+        // 初期表示用
+        setTimeout(function() {
+            var evt = new Event('input');
+            sizeInput.dispatchEvent(evt);
+            reachDistInput.dispatchEvent(evt);
+        }, 100);
+
+        document.addEventListener("keydown", function(e) {
+            if (e.code === "KeyC" && e.altKey) {
+                panel.style.display = panel.style.display === "none" ? "flex" : "none";
+            }
+        }, true);
+
+        window.addEventListener("resize", function() {
+            if (settings.debug) initDebugCanvas();
+        });
+    }
+
+    // ============================================================
+    // デバッグ
+    // ============================================================
+    var debugCtx = null;
+
+    function initDebugCanvas() {
+        if (!debugCanvas) return;
+        var dpr = Math.min(window.devicePixelRatio || 1, 2);
+        debugCanvas.width = window.innerWidth * dpr;
+        debugCanvas.height = window.innerHeight * dpr;
+        debugCanvas.style.width = window.innerWidth + "px";
+        debugCanvas.style.height = window.innerHeight + "px";
+        debugCtx = debugCanvas.getContext("2d");
+        debugCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    // ============================================================
+    // 起動
+    // ============================================================
+    function start() {
+        applyPreset(settings.normalPreset, settings.normalURL);
+        mainLoop();
+        setupListeners();
+
+        if (settings.debug) {
+            debugCanvas.style.display = "block";
+            initDebugCanvas();
+        }
+
+        console.log("%c🎯 Crosshair 起動完了！", "color:#00ffb0;font-weight:bold");
+        console.log("  📏 サイズ: " + (settings.crosshairSize || 1.0) + "x");
+        console.log("  📏 リーチ: " + (settings.reachMode ? "ON (" + settings.reachDistance + "b)" : "OFF"));
+        console.log("  ⏱ グレース: " + settings.graceMs + "ms");
+        console.log("  Alt+C: パネル切替");
+    }
+
+    function destroy() {
+        if (frameId) { cancelAnimationFrame(frameId); frameId = 0; }
+        var el = document.getElementById("mf-crosshair-root");
+        if (el) el.remove();
+        var st = document.getElementById("mf-crosshair-style");
+        if (st) st.remove();
+        delete window.MinefunCrosshairAllInOne;
+    }
+
+    window.MinefunCrosshairAllInOne = {
+        destroy: destroy,
+        settings: settings
+    };
+
+    start();
+
+})();
