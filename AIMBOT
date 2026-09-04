@@ -1,0 +1,1100 @@
+// ================== ENHANCED AIMBOT WITH CHAMS & PLAYER INFO ==================
+var ModAimbot = class extends a { 
+    constructor() { 
+        super("Aimbot", "Combat", { 
+            "On Aim": "true", 
+            "On Shoot": "true", 
+            "Y Offset": 0.5,
+            "Target Players": true,
+            "Target Bots": false,
+            "Show Player Info": true,
+            "Info Position": ["Top-Right", "Top-Left", "Bottom-Right", "Bottom-Left"]
+        }); 
+        this.lastExecutionTime = null;
+        this.playerInfoUI = null;
+        this.targetedPlayer = null;
+        this.ignoreList = new Set();
+        this.ignoreUI = null;
+        this._initIgnoreUI();
+    }
+    
+    _initIgnoreUI() {
+        // Create ignore list UI
+        this.ignoreUI = document.createElement("div");
+        this.ignoreUI.style.cssText = `
+            position: fixed;
+            bottom: 80px;
+            right: 20px;
+            background: rgba(0,0,0,0.85);
+            backdrop-filter: blur(8px);
+            color: #fff;
+            font-family: 'Product Sans', sans-serif;
+            font-size: 12px;
+            padding: 10px 14px;
+            border-radius: 8px;
+            border: 1px solid rgba(255,255,255,0.1);
+            z-index: 9999;
+            max-height: 200px;
+            overflow-y: auto;
+            min-width: 150px;
+            display: none;
+            pointer-events: auto;
+        `;
+        this.ignoreUI.innerHTML = `
+            <div style="font-weight: bold; margin-bottom: 6px; font-size: 13px; color: #4ade80;">⚠️ Ignore List</div>
+            <div id="ignore-list-content" style="font-size: 11px; color: #ccc;"></div>
+            <div style="margin-top: 6px; font-size: 10px; color: #666;">Click player name to toggle ignore</div>
+        `;
+        document.body.appendChild(this.ignoreUI);
+    }
+    
+    _updateIgnoreUI() {
+        const content = document.getElementById('ignore-list-content');
+        if (!content) return;
+        if (this.ignoreList.size === 0) {
+            content.textContent = "No players ignored";
+            content.style.color = "#666";
+        } else {
+            content.innerHTML = Array.from(this.ignoreList).map(name => 
+                `<div style="padding: 2px 0; cursor: pointer; color: #ff6b6b;" data-name="${name}">✕ ${name}</div>`
+            ).join('');
+            content.querySelectorAll('[data-name]').forEach(el => {
+                el.addEventListener('click', () => {
+                    const name = el.dataset.name;
+                    this.ignoreList.delete(name);
+                    this._updateIgnoreUI();
+                });
+            });
+        }
+    }
+    
+    _toggleIgnore(playerName) {
+        if (this.ignoreList.has(playerName)) {
+            this.ignoreList.delete(playerName);
+        } else {
+            this.ignoreList.add(playerName);
+        }
+        this._updateIgnoreUI();
+        if (this.playerInfoUI) {
+            this._updatePlayerInfoDisplay();
+        }
+    }
+    
+    getClosestEnemy(e, t) { 
+        let i = null, s = Infinity; 
+        t.forEach(n => { 
+            if (n?.model?.position && n.isAlive) {
+                // Skip ignored players
+                if (this.ignoreList.has(n.name)) return;
+                
+                // Skip bots if disabled
+                const isBot = n.name === "Zombie" || n.name === "Skeleton" || !n.name;
+                if (isBot && !this.options["Target Bots"]) return;
+                if (!isBot && !this.options["Target Players"]) return;
+                
+                let l = x.calculateDistance(e.position, n.model.position); 
+                if (l < s) { 
+                    s = l; 
+                    i = n; 
+                } 
+            } 
+        }); 
+        return i; 
+    }
+    
+    _getAllPlayersInfo() {
+        const players = o.gameWorld?.server?.players;
+        if (!players) return [];
+        const playerPos = o.gameWorld.player.position;
+        const info = [];
+        players.forEach(p => {
+            if (!p?.model?.position || !p.isAlive) return;
+            const isBot = p.name === "Zombie" || p.name === "Skeleton" || !p.name;
+            const dist = x.calculateDistance(playerPos, p.model.position);
+            const isIgnored = this.ignoreList.has(p.name);
+            info.push({
+                name: p.name || "Unknown",
+                distance: dist,
+                health: p.health || 100,
+                isBot: isBot,
+                isIgnored: isIgnored,
+                isTargeted: this.targetedPlayer === p,
+                position: p.model.position
+            });
+        });
+        info.sort((a, b) => a.distance - b.distance);
+        return info;
+    }
+    
+    _createPlayerInfoUI() {
+        if (this.playerInfoUI) {
+            this.playerInfoUI.remove();
+            this.playerInfoUI = null;
+        }
+        
+        const position = this.options["Info Position"] || "Top-Right";
+        const posMap = {
+            "Top-Right": { top: "60px", right: "20px", left: "auto", bottom: "auto" },
+            "Top-Left": { top: "60px", left: "20px", right: "auto", bottom: "auto" },
+            "Bottom-Right": { bottom: "60px", right: "20px", left: "auto", top: "auto" },
+            "Bottom-Left": { bottom: "60px", left: "20px", right: "auto", top: "auto" }
+        };
+        const pos = posMap[position] || posMap["Top-Right"];
+        
+        this.playerInfoUI = document.createElement("div");
+        this.playerInfoUI.id = "aimbot-player-info";
+        this.playerInfoUI.style.cssText = `
+            position: fixed;
+            ${pos.top ? `top: ${pos.top};` : ''}
+            ${pos.bottom ? `bottom: ${pos.bottom};` : ''}
+            ${pos.left ? `left: ${pos.left};` : ''}
+            ${pos.right ? `right: ${pos.right};` : ''}
+            background: rgba(0,0,0,0.8);
+            backdrop-filter: blur(10px);
+            color: #fff;
+            font-family: 'Product Sans', sans-serif;
+            font-size: 13px;
+            padding: 12px 16px;
+            border-radius: 10px;
+            border: 1px solid rgba(255,255,255,0.08);
+            z-index: 9998;
+            min-width: 200px;
+            max-height: 300px;
+            overflow-y: auto;
+            pointer-events: auto;
+            box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+        `;
+        
+        // Add close button
+        this.playerInfoUI.innerHTML = `
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 6px;">
+                <span style="font-weight: bold; font-size: 14px;">🎯 Players (Click to ignore)</span>
+                <span style="cursor: pointer; color: #ff6b6b; font-size: 16px;" id="aimbot-info-close">✕</span>
+            </div>
+            <div id="aimbot-player-list" style="max-height: 220px; overflow-y: auto;"></div>
+        `;
+        
+        document.body.appendChild(this.playerInfoUI);
+        
+        // Close button handler
+        this.playerInfoUI.querySelector('#aimbot-info-close').addEventListener('click', () => {
+            this.playerInfoUI.remove();
+            this.playerInfoUI = null;
+            this.options["Show Player Info"] = false;
+        });
+        
+        // Click to toggle ignore on the list
+        this._updatePlayerInfoDisplay();
+    }
+    
+    _updatePlayerInfoDisplay() {
+        const listEl = document.getElementById('aimbot-player-list');
+        if (!listEl) return;
+        
+        const info = this._getAllPlayersInfo();
+        if (info.length === 0) {
+            listEl.innerHTML = '<div style="color: #666; font-style: italic;">No players nearby</div>';
+            return;
+        }
+        
+        listEl.innerHTML = info.map(p => {
+            const isTargeted = this.targetedPlayer && this.targetedPlayer.name === p.name;
+            const bgColor = p.isIgnored ? 'rgba(255,100,100,0.15)' : 
+                           isTargeted ? 'rgba(74,222,128,0.2)' : 
+                           p.isBot ? 'rgba(100,100,255,0.1)' : 'transparent';
+            const borderColor = p.isIgnored ? '#ff6b6b' : 
+                               isTargeted ? '#4ade80' : 
+                               p.isBot ? '#6666ff' : 'rgba(255,255,255,0.05)';
+            const statusIcon = p.isIgnored ? '🚫' : 
+                              isTargeted ? '🎯' : 
+                              p.isBot ? '🤖' : '👤';
+            
+            return `
+                <div class="aimbot-player-entry" 
+                     data-name="${p.name}"
+                     style="
+                        padding: 4px 8px;
+                        margin: 2px 0;
+                        border-radius: 4px;
+                        background: ${bgColor};
+                        border-left: 2px solid ${borderColor};
+                        cursor: pointer;
+                        display: flex;
+                        justify-content: space-between;
+                        transition: background 0.2s;
+                        font-size: 12px;
+                    "
+                    onmouseover="this.style.background='rgba(255,255,255,0.1)'"
+                    onmouseout="this.style.background='${bgColor}'"
+                >
+                    <span>${statusIcon} ${p.name}</span>
+                    <span style="color: #888;">${p.distance.toFixed(1)}m ${p.health > 0 ? `❤️${p.health}` : '💀'}</span>
+                </div>
+            `;
+        }).join('');
+        
+        // Add click listeners for ignore toggling
+        listEl.querySelectorAll('.aimbot-player-entry').forEach(el => {
+            el.addEventListener('click', () => {
+                const name = el.dataset.name;
+                this._toggleIgnore(name);
+            });
+        });
+    }
+    
+    aimAtEnemy() { 
+        let e = o.gameWorld.player; 
+        let t = o.gameWorld.server.players; 
+        if (!e || !t) return; 
+        let i = this.getClosestEnemy(e, t); 
+        this.targetedPlayer = i;
+        
+        if (this.options["Show Player Info"]) {
+            if (!this.playerInfoUI) this._createPlayerInfoUI();
+            this._updatePlayerInfoDisplay();
+        } else if (this.playerInfoUI) {
+            this.playerInfoUI.remove();
+            this.playerInfoUI = null;
+        }
+        
+        if (i) { 
+            let s = i.model.position; 
+            let n = e.position; 
+            let l = { x: s.x - n.x, z: s.z - n.z }; 
+            let d = Math.atan2(l.x, l.z); 
+            let u = parseFloat(this.options["Y Offset"]); 
+            let y = s.y + u - n.y; 
+            let f = Math.hypot(l.x, l.z); 
+            let g = Math.atan2(y, f); 
+            g = Math.max(Math.min(g, Math.PI / 2), -Math.PI / 2); 
+            let b = (d + Math.PI) % (2 * Math.PI); 
+            e.rotation.y = b; 
+            e.rotation.x = g;
+            
+            // Update chams to highlight targeted player
+            this._highlightTargetedPlayer(i);
+        } else {
+            // Clear chams highlight
+            this._clearChamsHighlight();
+        }
+    }
+    
+    _highlightTargetedPlayer(target) {
+        // Reset all players first
+        if (o.gameWorld?.server?.players) {
+            o.gameWorld.server.players.forEach(p => {
+                if (p?.playerMaterial) {
+                    // Restore normal appearance
+                    if (p._originalChamsColor) {
+                        p.playerMaterial.color.r = p._originalChamsColor.r;
+                        p.playerMaterial.color.g = p._originalChamsColor.g;
+                        p.playerMaterial.color.b = p._originalChamsColor.b;
+                    }
+                    p.playerMaterial.opacity = 1;
+                    p.playerMaterial.emissive = undefined;
+                    p.playerMaterial.emissiveIntensity = undefined;
+                }
+            });
+        }
+        
+        // Highlight target with glow effect
+        if (target?.playerMaterial) {
+            const color = target.playerMaterial.color;
+            if (!target._originalChamsColor) {
+                target._originalChamsColor = {
+                    r: color.r,
+                    g: color.g,
+                    b: color.b
+                };
+            }
+            // Make target glow green
+            color.r = 0;
+            color.g = 1;
+            color.b = 0;
+            target.playerMaterial.emissive = { r: 0, g: 1, b: 0 };
+            target.playerMaterial.emissiveIntensity = 0.3;
+            target.playerMaterial.opacity = 1;
+        }
+    }
+    
+    _clearChamsHighlight() {
+        if (o.gameWorld?.server?.players) {
+            o.gameWorld.server.players.forEach(p => {
+                if (p?.playerMaterial && p._originalChamsColor) {
+                    p.playerMaterial.color.r = p._originalChamsColor.r;
+                    p.playerMaterial.color.g = p._originalChamsColor.g;
+                    p.playerMaterial.color.b = p._originalChamsColor.b;
+                    p.playerMaterial.emissive = undefined;
+                    p.playerMaterial.emissiveIntensity = undefined;
+                    p.playerMaterial.opacity = 1;
+                    delete p._originalChamsColor;
+                }
+            });
+        }
+    }
+    
+    onRender() { 
+        if (o?.gameWorld?.server) { 
+            if (this.options["On Aim"] == "true" && o.gameWorld.player.inputs.rightMB) this.aimAtEnemy(); 
+            else if (this.options["On Shoot"] == "true" && o.gameWorld.player.inputs.leftMB) this.aimAtEnemy(); 
+            else if (this.options["On Shoot"] !== "true" && this.options["On Aim"] !== "true") this.aimAtEnemy(); 
+        } 
+        
+        // Update player info periodically if visible
+        if (this.options["Show Player Info"] && this.playerInfoUI) {
+            this._updatePlayerInfoDisplay();
+        }
+    }
+    
+    onDisable() {
+        this.targetedPlayer = null;
+        this._clearChamsHighlight();
+        if (this.playerInfoUI) {
+            this.playerInfoUI.remove();
+            this.playerInfoUI = null;
+        }
+        if (this.ignoreUI) {
+            this.ignoreUI.style.display = 'none';
+        }
+    }
+    
+    onEnable() {
+        // Show ignore UI
+        if (this.ignoreUI) {
+            this.ignoreUI.style.display = 'block';
+            this._updateIgnoreUI();
+        }
+        // Show player info if enabled
+        if (this.options["Show Player Info"]) {
+            this._createPlayerInfoUI();
+        }
+    }
+};
+
+// ================== ENHANCED CHAMS MODULE (With Aimbot Integration) ==================
+var ModChams = class extends a { 
+    constructor() { 
+        super("Chams", "Visual", {
+            "Color Mode": ["Green", "Red", "Blue", "Yellow", "Purple", "Rainbow", "Custom"],
+            "Custom Color": "#00ff88",
+            "Opacity (0-1)": 0.7,
+            "Wireframe": false,
+            "Only Targeted": false,
+            "Glow Effect": true
+        }); 
+        this._colorCycle = 0;
+        this._chamsEnabled = {};
+        this._originalColors = {};
+    }
+    
+    _getColor(playerName) {
+        const mode = this.options["Color Mode"][0];
+        const custom = this.options["Custom Color"];
+        
+        switch(mode) {
+            case "Green": return { r: 0, g: 1, b: 0 };
+            case "Red": return { r: 1, g: 0, b: 0 };
+            case "Blue": return { r: 0, g: 0, b: 1 };
+            case "Yellow": return { r: 1, g: 1, b: 0 };
+            case "Purple": return { r: 0.8, g: 0, b: 1 };
+            case "Rainbow": {
+                this._colorCycle += 0.01;
+                const hue = this._colorCycle % 1;
+                const rgb = this._hsvToRgb(hue, 1, 0.8);
+                return { r: rgb[0], g: rgb[1], b: rgb[2] };
+            }
+            case "Custom": {
+                const hex = custom.replace('#', '');
+                return {
+                    r: parseInt(hex.substring(0,2), 16) / 255,
+                    g: parseInt(hex.substring(2,4), 16) / 255,
+                    b: parseInt(hex.substring(4,6), 16) / 255
+                };
+            }
+            default: return { r: 0, g: 1, b: 0 };
+        }
+    }
+    
+    _hsvToRgb(h, s, v) {
+        const i = Math.floor(h * 6);
+        const f = h * 6 - i;
+        const p = v * (1 - s);
+        const q = v * (1 - f * s);
+        const t = v * (1 - (1 - f) * s);
+        const rgb = [
+            [v, t, p],
+            [q, v, p],
+            [p, v, t],
+            [p, q, v],
+            [t, p, v],
+            [v, p, q]
+        ][i % 6];
+        return rgb;
+    }
+    
+    _applyChamsToPlayer(player, targetPlayer) {
+        if (!player?.playerMaterial) return;
+        
+        const isTargeted = targetPlayer && targetPlayer === player;
+        const shouldApply = this.options["Only Targeted"] ? isTargeted : true;
+        
+        if (!shouldApply) {
+            // Restore original if we modified this player
+            if (player._originalChamsState) {
+                const orig = player._originalChamsState;
+                player.playerMaterial.color.r = orig.r;
+                player.playerMaterial.color.g = orig.g;
+                player.playerMaterial.color.b = orig.b;
+                player.playerMaterial.opacity = orig.opacity;
+                player.playerMaterial.wireframe = orig.wireframe;
+                if (orig.emissive) player.playerMaterial.emissive = orig.emissive;
+                if (orig.emissiveIntensity) player.playerMaterial.emissiveIntensity = orig.emissiveIntensity;
+                delete player._originalChamsState;
+            }
+            return;
+        }
+        
+        // Store original if not already stored
+        if (!player._originalChamsState) {
+            player._originalChamsState = {
+                r: player.playerMaterial.color.r,
+                g: player.playerMaterial.color.g,
+                b: player.playerMaterial.color.b,
+                opacity: player.playerMaterial.opacity,
+                wireframe: player.playerMaterial.wireframe,
+                emissive: player.playerMaterial.emissive,
+                emissiveIntensity: player.playerMaterial.emissiveIntensity
+            };
+        }
+        
+        const color = this._getColor(player.name);
+        const opacity = parseFloat(this.options["Opacity (0-1)"]) || 0.7;
+        const wireframe = this.options["Wireframe"] === true;
+        const glow = this.options["Glow Effect"] === true;
+        
+        // Apply chams
+        player.playerMaterial.color.r = color.r;
+        player.playerMaterial.color.g = color.g;
+        player.playerMaterial.color.b = color.b;
+        player.playerMaterial.opacity = opacity;
+        player.playerMaterial.wireframe = wireframe;
+        player.playerMaterial.transparent = true;
+        player.playerMaterial.depthTest = false;
+        
+        if (glow && isTargeted) {
+            player.playerMaterial.emissive = { r: color.r * 0.5, g: color.g * 0.5, b: color.b * 0.5 };
+            player.playerMaterial.emissiveIntensity = 0.3;
+        } else {
+            player.playerMaterial.emissive = undefined;
+            player.playerMaterial.emissiveIntensity = undefined;
+        }
+    }
+    
+    onRender() { 
+        if (!o?.gameWorld?.player || !o.gameWorld.server?.players) return;
+        
+        // Find targeted player from aimbot
+        const aimbot = h.modules.Aimbot;
+        const targetPlayer = aimbot?.targetedPlayer || null;
+        
+        o.gameWorld.server.players.forEach(player => { 
+            if (player && player.playerMaterial) {
+                this._applyChamsToPlayer(player, targetPlayer);
+            }
+        });
+    }
+    
+    onDisable() { 
+        if (o.gameWorld?.server?.players) {
+            o.gameWorld.server.players.forEach(player => { 
+                if (player?.playerMaterial && player._originalChamsState) {
+                    const orig = player._originalChamsState;
+                    player.playerMaterial.color.r = orig.r;
+                    player.playerMaterial.color.g = orig.g;
+                    player.playerMaterial.color.b = orig.b;
+                    player.playerMaterial.opacity = orig.opacity;
+                    player.playerMaterial.wireframe = orig.wireframe;
+                    player.playerMaterial.depthTest = true;
+                    player.playerMaterial.transparent = false;
+                    if (orig.emissive) player.playerMaterial.emissive = orig.emissive;
+                    if (orig.emissiveIntensity) player.playerMaterial.emissiveIntensity = orig.emissiveIntensity;
+                    delete player._originalChamsState;
+                }
+            });
+        }
+    }
+};
+
+// ================== FIX: Keep Aimbot ignore list visible ==================
+// Add keyboard shortcut to toggle player info (default: I key)
+document.addEventListener('keydown', (e) => {
+    if (e.code === 'KeyI' && h.modules.Aimbot) {
+        const aimbot = h.modules.Aimbot;
+        aimbot.options["Show Player Info"] = !aimbot.options["Show Player Info"];
+        if (aimbot.options["Show Player Info"]) {
+            aimbot._createPlayerInfoUI();
+        } else if (aimbot.playerInfoUI) {
+            aimbot.playerInfoUI.remove();
+            aimbot.playerInfoUI = null;
+        }
+        showNotification(`Player Info ${aimbot.options["Show Player Info"] ? 'Enabled' : 'Disabled'}`, aimbot.options["Show Player Info"]);
+    }
+});
+
+console.log("✅ Aimbot + Chams Integration Loaded!");
+console.log("📌 Press 'I' to toggle player info display");
+console.log("📌 Click player names in the list to ignore them");
+console.log("📌 Targeted player will glow in chams");
+// ================== 拡張エイムボット（Chams連携 + プレイヤー情報） ==================
+// 既存のModAimbotを置き換える
+var ModAimbot = class extends a { 
+    constructor() { 
+        super("Aimbot", "Combat", { 
+            "On Aim": "true", 
+            "On Shoot": "true", 
+            "Y Offset": 0.5,
+            "Target Players": true,
+            "Target Bots": false,
+            "Show Player Info": true,
+            "Info Position": ["Top-Right", "Top-Left", "Bottom-Right", "Bottom-Left"]
+        }); 
+        this.lastExecutionTime = null;
+        this.playerInfoUI = null;
+        this.targetedPlayer = null;
+        this.ignoreList = new Set();
+        this.ignoreUI = null;
+        this._ignoreInitialized = false;
+    }
+    
+    _initIgnoreUI() {
+        if (this._ignoreInitialized) return;
+        this.ignoreUI = document.createElement("div");
+        this.ignoreUI.style.cssText = `
+            position: fixed;
+            bottom: 80px;
+            right: 20px;
+            background: rgba(0,0,0,0.85);
+            backdrop-filter: blur(8px);
+            color: #fff;
+            font-family: 'Product Sans', sans-serif;
+            font-size: 12px;
+            padding: 10px 14px;
+            border-radius: 8px;
+            border: 1px solid rgba(255,255,255,0.1);
+            z-index: 9999;
+            max-height: 200px;
+            overflow-y: auto;
+            min-width: 150px;
+            display: none;
+            pointer-events: auto;
+        `;
+        this.ignoreUI.innerHTML = `
+            <div style="font-weight: bold; margin-bottom: 6px; font-size: 13px; color: #4ade80;">⚠️ 無視リスト</div>
+            <div id="ignore-list-content" style="font-size: 11px; color: #ccc;"></div>
+            <div style="margin-top: 6px; font-size: 10px; color: #666;">クリックで無視解除</div>
+        `;
+        document.body.appendChild(this.ignoreUI);
+        this._ignoreInitialized = true;
+    }
+    
+    _updateIgnoreUI() {
+        const content = document.getElementById('ignore-list-content');
+        if (!content) return;
+        if (this.ignoreList.size === 0) {
+            content.textContent = "無視しているプレイヤーはいません";
+            content.style.color = "#666";
+        } else {
+            content.innerHTML = Array.from(this.ignoreList).map(name => 
+                `<div style="padding: 2px 0; cursor: pointer; color: #ff6b6b;" data-name="${name}">✕ ${name}</div>`
+            ).join('');
+            content.querySelectorAll('[data-name]').forEach(el => {
+                el.addEventListener('click', () => {
+                    const name = el.dataset.name;
+                    this.ignoreList.delete(name);
+                    this._updateIgnoreUI();
+                });
+            });
+        }
+    }
+    
+    _toggleIgnore(playerName) {
+        if (this.ignoreList.has(playerName)) {
+            this.ignoreList.delete(playerName);
+        } else {
+            this.ignoreList.add(playerName);
+        }
+        this._updateIgnoreUI();
+        if (this.playerInfoUI) {
+            this._updatePlayerInfoDisplay();
+        }
+        // 通知を表示
+        showNotification(`${playerName} を${this.ignoreList.has(playerName) ? '無視' : '無視解除'}`, true);
+    }
+    
+    getClosestEnemy(e, t) { 
+        let i = null, s = Infinity; 
+        if (!t) return i;
+        t.forEach(n => { 
+            if (n?.model?.position && n.isAlive !== false) {
+                // 無視リストのプレイヤーをスキップ
+                if (this.ignoreList.has(n.name)) return;
+                
+                // ボットをスキップ（設定による）
+                const isBot = n.name === "Zombie" || n.name === "Skeleton" || !n.name || n.name === "";
+                if (isBot && !this.options["Target Bots"]) return;
+                if (!isBot && !this.options["Target Players"]) return;
+                
+                let l = x.calculateDistance(e.position, n.model.position); 
+                if (l < s) { 
+                    s = l; 
+                    i = n; 
+                } 
+            } 
+        }); 
+        return i; 
+    }
+    
+    _getAllPlayersInfo() {
+        const players = o.gameWorld?.server?.players;
+        if (!players) return [];
+        const playerPos = o.gameWorld.player.position;
+        const info = [];
+        players.forEach(p => {
+            if (!p?.model?.position || p.isAlive === false) return;
+            const isBot = p.name === "Zombie" || p.name === "Skeleton" || !p.name || p.name === "";
+            const dist = x.calculateDistance(playerPos, p.model.position);
+            const isIgnored = this.ignoreList.has(p.name);
+            info.push({
+                name: p.name || "Unknown",
+                distance: dist,
+                health: p.health || 100,
+                isBot: isBot,
+                isIgnored: isIgnored,
+                isTargeted: this.targetedPlayer && this.targetedPlayer.name === p.name,
+                position: p.model.position
+            });
+        });
+        info.sort((a, b) => a.distance - b.distance);
+        return info;
+    }
+    
+    _createPlayerInfoUI() {
+        if (this.playerInfoUI) {
+            this.playerInfoUI.remove();
+            this.playerInfoUI = null;
+        }
+        
+        // 位置設定
+        const posMap = {
+            "Top-Right": { top: "60px", right: "20px", left: "auto", bottom: "auto" },
+            "Top-Left": { top: "60px", left: "20px", right: "auto", bottom: "auto" },
+            "Bottom-Right": { bottom: "60px", right: "20px", left: "auto", top: "auto" },
+            "Bottom-Left": { bottom: "60px", left: "20px", right: "auto", top: "auto" }
+        };
+        const position = this.options["Info Position"] || "Top-Right";
+        const pos = posMap[position] || posMap["Top-Right"];
+        
+        this.playerInfoUI = document.createElement("div");
+        this.playerInfoUI.id = "aimbot-player-info";
+        this.playerInfoUI.style.cssText = `
+            position: fixed;
+            ${pos.top ? `top: ${pos.top};` : ''}
+            ${pos.bottom ? `bottom: ${pos.bottom};` : ''}
+            ${pos.left ? `left: ${pos.left};` : ''}
+            ${pos.right ? `right: ${pos.right};` : ''}
+            background: rgba(0,0,0,0.8);
+            backdrop-filter: blur(10px);
+            color: #fff;
+            font-family: 'Product Sans', sans-serif;
+            font-size: 13px;
+            padding: 12px 16px;
+            border-radius: 10px;
+            border: 1px solid rgba(255,255,255,0.08);
+            z-index: 9998;
+            min-width: 200px;
+            max-height: 350px;
+            overflow-y: auto;
+            pointer-events: auto;
+            box-shadow: 0 8px 32px rgba(0,0,0,0.4);
+        `;
+        
+        this.playerInfoUI.innerHTML = `
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 6px;">
+                <span style="font-weight: bold; font-size: 14px;">🎯 プレイヤー一覧</span>
+                <span style="cursor: pointer; color: #ff6b6b; font-size: 16px;" id="aimbot-info-close">✕</span>
+            </div>
+            <div style="font-size: 10px; color: #666; margin-bottom: 6px;">クリックで無視トグル</div>
+            <div id="aimbot-player-list" style="max-height: 250px; overflow-y: auto;"></div>
+        `;
+        
+        document.body.appendChild(this.playerInfoUI);
+        
+        this.playerInfoUI.querySelector('#aimbot-info-close').addEventListener('click', () => {
+            this.playerInfoUI.remove();
+            this.playerInfoUI = null;
+            this.options["Show Player Info"] = false;
+        });
+        
+        this._updatePlayerInfoDisplay();
+    }
+    
+    _updatePlayerInfoDisplay() {
+        const listEl = document.getElementById('aimbot-player-list');
+        if (!listEl) return;
+        
+        const info = this._getAllPlayersInfo();
+        if (info.length === 0) {
+            listEl.innerHTML = '<div style="color: #666; font-style: italic;">近くにプレイヤーはいません</div>';
+            return;
+        }
+        
+        listEl.innerHTML = info.map(p => {
+            const isTargeted = p.isTargeted;
+            const bgColor = p.isIgnored ? 'rgba(255,100,100,0.15)' : 
+                           isTargeted ? 'rgba(74,222,128,0.2)' : 
+                           p.isBot ? 'rgba(100,100,255,0.1)' : 'transparent';
+            const borderColor = p.isIgnored ? '#ff6b6b' : 
+                               isTargeted ? '#4ade80' : 
+                               p.isBot ? '#6666ff' : 'rgba(255,255,255,0.05)';
+            const statusIcon = p.isIgnored ? '🚫' : 
+                              isTargeted ? '🎯' : 
+                              p.isBot ? '🤖' : '👤';
+            
+            return `
+                <div class="aimbot-player-entry" 
+                     data-name="${p.name}"
+                     style="
+                        padding: 4px 8px;
+                        margin: 2px 0;
+                        border-radius: 4px;
+                        background: ${bgColor};
+                        border-left: 2px solid ${borderColor};
+                        cursor: pointer;
+                        display: flex;
+                        justify-content: space-between;
+                        transition: background 0.2s;
+                        font-size: 12px;
+                    "
+                >
+                    <span>${statusIcon} ${p.name}</span>
+                    <span style="color: #888;">${p.distance.toFixed(1)}m ${p.health > 0 ? `❤️${p.health}` : '💀'}</span>
+                </div>
+            `;
+        }).join('');
+        
+        listEl.querySelectorAll('.aimbot-player-entry').forEach(el => {
+            el.addEventListener('click', () => {
+                const name = el.dataset.name;
+                this._toggleIgnore(name);
+            });
+            // ホバー効果
+            el.addEventListener('mouseenter', () => {
+                el.style.background = 'rgba(255,255,255,0.1)';
+            });
+            el.addEventListener('mouseleave', () => {
+                const name = el.dataset.name;
+                const p = this._getAllPlayersInfo().find(x => x.name === name);
+                if (p) {
+                    el.style.background = p.isIgnored ? 'rgba(255,100,100,0.15)' : 
+                                         p.isTargeted ? 'rgba(74,222,128,0.2)' : 
+                                         p.isBot ? 'rgba(100,100,255,0.1)' : 'transparent';
+                }
+            });
+        });
+    }
+    
+    aimAtEnemy() { 
+        let e = o.gameWorld.player; 
+        let t = o.gameWorld.server.players; 
+        if (!e || !t) return; 
+        let i = this.getClosestEnemy(e, t); 
+        this.targetedPlayer = i;
+        
+        if (this.options["Show Player Info"]) {
+            if (!this.playerInfoUI) this._createPlayerInfoUI();
+            this._updatePlayerInfoDisplay();
+        } else if (this.playerInfoUI) {
+            this.playerInfoUI.remove();
+            this.playerInfoUI = null;
+        }
+        
+        if (i) { 
+            let s = i.model.position; 
+            let n = e.position; 
+            let l = { x: s.x - n.x, z: s.z - n.z }; 
+            let d = Math.atan2(l.x, l.z); 
+            let u = parseFloat(this.options["Y Offset"]); 
+            let y = s.y + u - n.y; 
+            let f = Math.hypot(l.x, l.z); 
+            let g = Math.atan2(y, f); 
+            g = Math.max(Math.min(g, Math.PI / 2), -Math.PI / 2); 
+            let b = (d + Math.PI) % (2 * Math.PI); 
+            e.rotation.y = b; 
+            e.rotation.x = g;
+            
+            // Chamsでターゲットをハイライト
+            this._highlightTargetedPlayer(i);
+        } else {
+            this._clearChamsHighlight();
+        }
+    }
+    
+    _highlightTargetedPlayer(target) {
+        if (!target) return;
+        // Chamsモジュールが有効なら、そちらに任せる
+        const chams = h.modules.Chams;
+        if (chams && chams.isEnabled) {
+            // Chamsが処理するので何もしない
+            return;
+        }
+        // Chamsが無効なら手動でハイライト
+        if (o.gameWorld?.server?.players) {
+            o.gameWorld.server.players.forEach(p => {
+                if (p?.playerMaterial) {
+                    if (p._originalChamsColor) {
+                        p.playerMaterial.color.r = p._originalChamsColor.r;
+                        p.playerMaterial.color.g = p._originalChamsColor.g;
+                        p.playerMaterial.color.b = p._originalChamsColor.b;
+                    }
+                    p.playerMaterial.opacity = 1;
+                    p.playerMaterial.emissive = undefined;
+                    p.playerMaterial.emissiveIntensity = undefined;
+                }
+            });
+        }
+        if (target?.playerMaterial) {
+            const color = target.playerMaterial.color;
+            if (!target._originalChamsColor) {
+                target._originalChamsColor = {
+                    r: color.r,
+                    g: color.g,
+                    b: color.b
+                };
+            }
+            color.r = 0;
+            color.g = 1;
+            color.b = 0;
+            target.playerMaterial.emissive = { r: 0, g: 1, b: 0 };
+            target.playerMaterial.emissiveIntensity = 0.3;
+            target.playerMaterial.opacity = 1;
+        }
+    }
+    
+    _clearChamsHighlight() {
+        if (o.gameWorld?.server?.players) {
+            o.gameWorld.server.players.forEach(p => {
+                if (p?.playerMaterial && p._originalChamsColor) {
+                    p.playerMaterial.color.r = p._originalChamsColor.r;
+                    p.playerMaterial.color.g = p._originalChamsColor.g;
+                    p.playerMaterial.color.b = p._originalChamsColor.b;
+                    p.playerMaterial.emissive = undefined;
+                    p.playerMaterial.emissiveIntensity = undefined;
+                    p.playerMaterial.opacity = 1;
+                    delete p._originalChamsColor;
+                }
+            });
+        }
+    }
+    
+    onRender() { 
+        if (o?.gameWorld?.server) { 
+            if (this.options["On Aim"] == "true" && o.gameWorld.player.inputs.rightMB) this.aimAtEnemy(); 
+            else if (this.options["On Shoot"] == "true" && o.gameWorld.player.inputs.leftMB) this.aimAtEnemy(); 
+            else if (this.options["On Shoot"] !== "true" && this.options["On Aim"] !== "true") this.aimAtEnemy(); 
+        } 
+    }
+    
+    onDisable() {
+        this.targetedPlayer = null;
+        this._clearChamsHighlight();
+        if (this.playerInfoUI) {
+            this.playerInfoUI.remove();
+            this.playerInfoUI = null;
+        }
+        if (this.ignoreUI) {
+            this.ignoreUI.style.display = 'none';
+        }
+    }
+    
+    onEnable() {
+        this._initIgnoreUI();
+        if (this.ignoreUI) {
+            this.ignoreUI.style.display = 'block';
+            this._updateIgnoreUI();
+        }
+        if (this.options["Show Player Info"]) {
+            this._createPlayerInfoUI();
+        }
+    }
+};
+
+// ================== 拡張Chams（エイムボット連携） ==================
+// 既存のModChamsを置き換える
+var ModChams = class extends a { 
+    constructor() { 
+        super("Chams", "Visual", {
+            "Color Mode": ["Green", "Red", "Blue", "Yellow", "Purple", "Rainbow", "Custom"],
+            "Custom Color": "#00ff88",
+            "Opacity (0-1)": 0.7,
+            "Wireframe": false,
+            "Only Targeted": false,
+            "Glow Effect": true
+        }); 
+        this._colorCycle = 0;
+    }
+    
+    _getColor() {
+        const mode = this.options["Color Mode"][0];
+        const custom = this.options["Custom Color"];
+        
+        switch(mode) {
+            case "Green": return { r: 0, g: 1, b: 0 };
+            case "Red": return { r: 1, g: 0, b: 0 };
+            case "Blue": return { r: 0, g: 0, b: 1 };
+            case "Yellow": return { r: 1, g: 1, b: 0 };
+            case "Purple": return { r: 0.8, g: 0, b: 1 };
+            case "Rainbow": {
+                this._colorCycle += 0.01;
+                const hue = this._colorCycle % 1;
+                const rgb = this._hsvToRgb(hue, 1, 0.8);
+                return { r: rgb[0], g: rgb[1], b: rgb[2] };
+            }
+            case "Custom": {
+                const hex = custom.replace('#', '');
+                return {
+                    r: parseInt(hex.substring(0,2), 16) / 255,
+                    g: parseInt(hex.substring(2,4), 16) / 255,
+                    b: parseInt(hex.substring(4,6), 16) / 255
+                };
+            }
+            default: return { r: 0, g: 1, b: 0 };
+        }
+    }
+    
+    _hsvToRgb(h, s, v) {
+        const i = Math.floor(h * 6);
+        const f = h * 6 - i;
+        const p = v * (1 - s);
+        const q = v * (1 - f * s);
+        const t = v * (1 - (1 - f) * s);
+        const rgb = [
+            [v, t, p],
+            [q, v, p],
+            [p, v, t],
+            [p, q, v],
+            [t, p, v],
+            [v, p, q]
+        ][i % 6];
+        return rgb;
+    }
+    
+    onRender() { 
+        if (!o?.gameWorld?.player || !o.gameWorld.server?.players) return;
+        
+        // エイムボットからターゲットを取得
+        const aimbot = h.modules.Aimbot;
+        const targetPlayer = aimbot?.targetedPlayer || null;
+        const targetName = targetPlayer ? targetPlayer.name : null;
+        
+        const color = this._getColor();
+        const opacity = parseFloat(this.options["Opacity (0-1)"]) || 0.7;
+        const wireframe = this.options["Wireframe"] === true;
+        const glow = this.options["Glow Effect"] === true;
+        const onlyTargeted = this.options["Only Targeted"] === true;
+        
+        o.gameWorld.server.players.forEach(player => { 
+            if (!player?.playerMaterial) return;
+            
+            const isTarget = targetName && player.name === targetName;
+            const shouldApply = onlyTargeted ? isTarget : true;
+            
+            // 元の状態を保存
+            if (!player._originalChamsState) {
+                player._originalChamsState = {
+                    r: player.playerMaterial.color.r,
+                    g: player.playerMaterial.color.g,
+                    b: player.playerMaterial.color.b,
+                    opacity: player.playerMaterial.opacity,
+                    wireframe: player.playerMaterial.wireframe,
+                    emissive: player.playerMaterial.emissive,
+                    emissiveIntensity: player.playerMaterial.emissiveIntensity,
+                    depthTest: player.playerMaterial.depthTest,
+                    transparent: player.playerMaterial.transparent
+                };
+            }
+            
+            if (shouldApply) {
+                // Chams適用
+                player.playerMaterial.color.r = color.r;
+                player.playerMaterial.color.g = color.g;
+                player.playerMaterial.color.b = color.b;
+                player.playerMaterial.opacity = opacity;
+                player.playerMaterial.wireframe = wireframe;
+                player.playerMaterial.transparent = true;
+                player.playerMaterial.depthTest = false;
+                
+                if (glow && isTarget) {
+                    player.playerMaterial.emissive = { r: color.r * 0.5, g: color.g * 0.5, b: color.b * 0.5 };
+                    player.playerMaterial.emissiveIntensity = 0.3;
+                } else {
+                    player.playerMaterial.emissive = undefined;
+                    player.playerMaterial.emissiveIntensity = undefined;
+                }
+            } else {
+                // 元に戻す
+                const orig = player._originalChamsState;
+                player.playerMaterial.color.r = orig.r;
+                player.playerMaterial.color.g = orig.g;
+                player.playerMaterial.color.b = orig.b;
+                player.playerMaterial.opacity = orig.opacity;
+                player.playerMaterial.wireframe = orig.wireframe;
+                player.playerMaterial.depthTest = orig.depthTest !== undefined ? orig.depthTest : true;
+                player.playerMaterial.transparent = orig.transparent !== undefined ? orig.transparent : false;
+                if (orig.emissive) player.playerMaterial.emissive = orig.emissive;
+                if (orig.emissiveIntensity) player.playerMaterial.emissiveIntensity = orig.emissiveIntensity;
+                delete player._originalChamsState;
+            }
+        });
+    }
+    
+    onDisable() { 
+        if (o.gameWorld?.server?.players) {
+            o.gameWorld.server.players.forEach(player => { 
+                if (player?.playerMaterial && player._originalChamsState) {
+                    const orig = player._originalChamsState;
+                    player.playerMaterial.color.r = orig.r;
+                    player.playerMaterial.color.g = orig.g;
+                    player.playerMaterial.color.b = orig.b;
+                    player.playerMaterial.opacity = orig.opacity;
+                    player.playerMaterial.wireframe = orig.wireframe;
+                    player.playerMaterial.depthTest = orig.depthTest !== undefined ? orig.depthTest : true;
+                    player.playerMaterial.transparent = orig.transparent !== undefined ? orig.transparent : false;
+                    if (orig.emissive) player.playerMaterial.emissive = orig.emissive;
+                    if (orig.emissiveIntensity) player.playerMaterial.emissiveIntensity = orig.emissiveIntensity;
+                    delete player._originalChamsState;
+                }
+            });
+        }
+    }
+};
+
+// ================== キーボードショートカット ==================
+// Iキーでプレイヤー情報の表示/非表示をトグル
+document.addEventListener('keydown', (e) => {
+    if (e.code === 'KeyI' && h.modules.Aimbot) {
+        const aimbot = h.modules.Aimbot;
+        aimbot.options["Show Player Info"] = !aimbot.options["Show Player Info"];
+        if (aimbot.options["Show Player Info"]) {
+            aimbot._createPlayerInfoUI();
+        } else if (aimbot.playerInfoUI) {
+            aimbot.playerInfoUI.remove();
+            aimbot.playerInfoUI = null;
+        }
+        showNotification(`プレイヤー情報 ${aimbot.options["Show Player Info"] ? 'ON' : 'OFF'}`, aimbot.options["Show Player Info"]);
+    }
+});
+
+console.log("✅ エイムボット + Chams 連携完了！");
+console.log("📌 Iキーでプレイヤー情報表示をトグル");
+console.log("📌 プレイヤー名をクリックで無視リストに追加/削除");
+console.log("📌 ターゲットプレイヤーがChamsでハイライトされます");
