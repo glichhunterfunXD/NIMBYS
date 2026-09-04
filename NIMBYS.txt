@@ -888,4 +888,271 @@
     if (document.readyState === "complete" || document.readyState === "interactive") le();
     else document.addEventListener("DOMContentLoaded", () => { setTimeout(le, 1000); });
 })();
+// ============================================================
+// 💾 NIMBYS 保存機能（後付追加版）
+// このコードを既存コードの一番最後に追加してください
+// ============================================================
 
+(function() {
+    console.log("💾 NIMBYS保存機能 追加中...");
+
+    // ==================== 設定 ====================
+    const STORAGE_KEY = 'nimbys_saved_data';
+    const VERSION = '1.0.49';
+
+    // ==================== 保存 ====================
+    function saveNIMBYS() {
+        try {
+            if (!window.h?.modules) {
+                console.log("⚠️ NIMBYSが見つかりません");
+                return false;
+            }
+            
+            const modules = window.h.modules;
+            const data = {
+                version: VERSION,
+                timestamp: Date.now(),
+                modules: {}
+            };
+            
+            Object.keys(modules).forEach(name => {
+                const mod = modules[name];
+                data.modules[name] = {
+                    isEnabled: mod.isEnabled || false,
+                    options: mod.options ? JSON.parse(JSON.stringify(mod.options)) : {},
+                    keybind: mod.keybind || null,
+                    category: mod.category || 'Unknown'
+                };
+            });
+            
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+            console.log("✅ NIMBYS保存しました！");
+            return true;
+        } catch(e) {
+            console.error("❌ 保存失敗:", e);
+            return false;
+        }
+    }
+
+    // ==================== 読み込み ====================
+    function loadNIMBYS() {
+        try {
+            const raw = localStorage.getItem(STORAGE_KEY);
+            if (!raw) {
+                console.log("ℹ️ 保存データなし");
+                return false;
+            }
+            
+            const data = JSON.parse(raw);
+            if (!window.h?.modules) {
+                console.log("⚠️ NIMBYSを先に起動してください");
+                return false;
+            }
+            
+            console.log(`📂 保存データ: ${new Date(data.timestamp).toLocaleString()}`);
+            
+            const modules = window.h.modules;
+            let loaded = 0;
+            
+            Object.keys(data.modules).forEach(name => {
+                if (modules[name]) {
+                    const saved = data.modules[name];
+                    const mod = modules[name];
+                    
+                    if (saved.options) {
+                        Object.keys(saved.options).forEach(key => {
+                            if (mod.options && mod.options[key] !== undefined) {
+                                mod.options[key] = saved.options[key];
+                            }
+                        });
+                    }
+                    
+                    if (saved.keybind !== undefined) {
+                        mod.keybind = saved.keybind;
+                    }
+                    
+                    if (saved.isEnabled && !mod.isEnabled) {
+                        mod.enable();
+                    } else if (!saved.isEnabled && mod.isEnabled) {
+                        mod.disable();
+                    }
+                    
+                    loaded++;
+                }
+            });
+            
+            console.log(`✅ ${loaded}個のモジュールを復元`);
+            
+            if (modules.ClickGUI) {
+                modules.ClickGUI.updateColors();
+                modules.ClickGUI.updateAnimations();
+            }
+            
+            return true;
+        } catch(e) {
+            console.error("❌ 読み込み失敗:", e);
+            return false;
+        }
+    }
+
+    // ==================== エクスポート ====================
+    function exportNIMBYS() {
+        try {
+            const raw = localStorage.getItem(STORAGE_KEY);
+            if (!raw) {
+                console.log("ℹ️ 保存データなし");
+                return;
+            }
+            
+            const blob = new Blob([raw], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `nimbys_backup_${new Date().toISOString().slice(0,10)}.json`;
+            a.click();
+            URL.revokeObjectURL(url);
+            console.log("📥 エクスポート完了");
+        } catch(e) {
+            console.error("❌ エクスポート失敗:", e);
+        }
+    }
+
+    // ==================== インポート ====================
+    function importNIMBYS() {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = '.json';
+        input.onchange = function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = function(event) {
+                try {
+                    localStorage.setItem(STORAGE_KEY, event.target.result);
+                    console.log("📥 インポート完了");
+                    loadNIMBYS();
+                } catch(e) {
+                    console.error("❌ インポート失敗:", e);
+                }
+            };
+            reader.readAsText(file);
+        };
+        input.click();
+    }
+
+    // ==================== 状態表示 ====================
+    function showNIMBYSStatus() {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) {
+            console.log("ℹ️ 保存データなし");
+            return;
+        }
+        
+        try {
+            const data = JSON.parse(raw);
+            console.log("📊 NIMBYS状態:");
+            console.log(`  📅 保存: ${new Date(data.timestamp).toLocaleString()}`);
+            console.log(`  📦 モジュール: ${Object.keys(data.modules).length}個`);
+            const enabled = Object.keys(data.modules).filter(n => data.modules[n].isEnabled);
+            console.log(`  ✅ 有効: ${enabled.length}個 (${enabled.join(', ') || 'なし'})`);
+            
+            if (window.h?.modules) {
+                const current = Object.values(window.h.modules).filter(m => m.isEnabled);
+                console.log(`  🟢 現在有効: ${current.length}個 (${current.map(m => m.name).join(', ') || 'なし'})`);
+            }
+        } catch(e) {
+            console.error("❌ 状態取得失敗:", e);
+        }
+    }
+
+    // ==================== クリア ====================
+    function clearNIMBYS() {
+        if (confirm('保存データを削除しますか？')) {
+            localStorage.removeItem(STORAGE_KEY);
+            console.log("🗑️ 削除しました");
+        }
+    }
+
+    // ==================== 自動保存 ====================
+    function setupAutoSave() {
+        setInterval(() => {
+            if (window.h?.modules) {
+                saveNIMBYS();
+            }
+        }, 30000);
+        console.log("🔄 自動保存: 30秒ごと");
+    }
+
+    // ==================== ショートカット ====================
+    function setupShortcuts() {
+        document.addEventListener('keydown', (e) => {
+            const tag = e.target?.tagName;
+            if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+            
+            if (e.ctrlKey && e.key === 's' && !e.shiftKey) {
+                e.preventDefault();
+                saveNIMBYS();
+                if (window.showNotification) {
+                    showNotification('💾 NIMBYS保存完了', true);
+                }
+            }
+            if (e.ctrlKey && e.shiftKey && e.key === 'L') {
+                e.preventDefault();
+                loadNIMBYS();
+                if (window.showNotification) {
+                    showNotification('📂 NIMBYS読み込み完了', true);
+                }
+            }
+            if (e.ctrlKey && e.shiftKey && e.key === 'E') {
+                e.preventDefault();
+                exportNIMBYS();
+            }
+        });
+        console.log("⌨️ Ctrl+S:保存 | Ctrl+Shift+L:読込 | Ctrl+Shift+E:出力");
+    }
+
+    // ==================== ヘルプ ====================
+    function showHelp() {
+        console.log("📖 NIMBYS保存機能");
+        console.log("━━━━━━━━━━━━━━━━━━━━━━━━━");
+        console.log("  saveNIMBYS()      - 保存");
+        console.log("  loadNIMBYS()      - 読込");
+        console.log("  exportNIMBYS()    - 出力");
+        console.log("  importNIMBYS()    - 入力");
+        console.log("  showNIMBYSStatus()- 状態");
+        console.log("  clearNIMBYS()     - 削除");
+        console.log("━━━━━━━━━━━━━━━━━━━━━━━━━");
+        console.log("⌨️ Ctrl+S:保存 | Ctrl+Shift+L:読込 | Ctrl+Shift+E:出力");
+    }
+
+    // ==================== 初期化 ====================
+    function init() {
+        window.saveNIMBYS = saveNIMBYS;
+        window.loadNIMBYS = loadNIMBYS;
+        window.exportNIMBYS = exportNIMBYS;
+        window.importNIMBYS = importNIMBYS;
+        window.showNIMBYSStatus = showNIMBYSStatus;
+        window.clearNIMBYS = clearNIMBYS;
+        window.showNIMBYSHelp = showHelp;
+        
+        setupAutoSave();
+        setupShortcuts();
+        
+        console.log("✅ NIMBYS保存機能 追加完了！");
+        showHelp();
+        
+        // 自動読み込み
+        setTimeout(() => {
+            if (window.h?.modules) {
+                const raw = localStorage.getItem(STORAGE_KEY);
+                if (raw) {
+                    console.log("📂 自動読み込み中...");
+                    loadNIMBYS();
+                }
+            }
+        }, 2000);
+    }
+
+    init();
+
+})();
